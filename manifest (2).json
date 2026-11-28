@@ -1,0 +1,10 @@
+{
+  "display_name": "Chat Digest",
+  "loading_order": 50,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "author": "you",
+  "version": "1.2.0",
+  "homePage": ""
+}
