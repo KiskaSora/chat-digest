@@ -735,12 +735,43 @@
         const fileName=String(id).replace(/\.jsonl$/,'');
         return {...ch,fileName,key:keyOf(ch.avatar,fileName)};
     }
-    function sbMessages() {
-        return (ctx().chat||[]).filter(m=>m && !m.is_system && typeof m.mes==='string' && m.mes.trim()).map(m=>({
+    function sbMessages(raw=ctx().chat||[]) {
+        // /hide marks ordinary RP messages is_system=true. It does NOT make them service messages.
+        return raw.filter(m=>{
+            if(!m || typeof m.mes!=='string' || !m.mes.trim())return false;
+            if(m.is_user)return true;
+            const type=String(m.extra?.type||'').toLowerCase();
+            if(m.is_system && type!=='narrator' && (/^(system|sillytavern|tavern|система)$/i.test(String(m.name||'').trim()) || ['generic','help','welcome','error','warning','debug','info'].includes(type)))return false;
+            return true;
+        }).map(m=>({
             name:sbStr(m.name,100)|| (m.is_user?'Игрок':'Персонаж'),
             text:clean(m.mes.replace(/<(think|analysis|infoblock|summary|memory)\b[^>]*>[\s\S]*?<\/\1>/gi,'')),
-            date:m.send_date
-        }));
+            date:m.send_date, hidden:!!m.is_system
+        })).filter(m=>m.text);
+    }
+    async function sbReadFull(current) {
+        // Read-only API, same saved chat as the original Chat Digest. No /unhide, no chat writes.
+        const res=await fetch('/api/chats/get',{
+            method:'POST',headers:ctx().getRequestHeaders(),
+            body:JSON.stringify({ch_name:current.name,file_name:current.fileName,avatar_url:current.avatar})
+        });
+        if(!res.ok)throw new Error('Не удалось прочитать файл чата: HTTP '+res.status);
+        const raw=await res.json();
+        if(!Array.isArray(raw))throw new Error('Таверна не вернула полный файл чата.');
+        const disk=sbMessages(raw);
+        if(sbCurrent()?.key!==current.key)throw new Error('Чат изменился во время чтения.');
+        const live=sbMessages();
+        // Prefer live edits only if it really contains the whole saved sequence (or its prefix).
+        // A truncated live chat must never replace a longer saved chat.
+        if(live.length>disk.length && (!disk.length || (live[0]?.name===disk[0]?.name && live[0]?.text===disk[0]?.text && disk.every((m,i)=>m.name===live[i]?.name&&m.text===live[i]?.text))))return live;
+        if(live.length===disk.length && disk.length && live[0]?.name===disk[0]?.name && live[0]?.text===disk[0]?.text && live.every((m,i)=>m.name===disk[i]?.name && (m.date===disk[i]?.date || m.text===disk[i]?.text)))return live;
+        return disk;
+    }
+    async function sbLoadView(v,current) {
+        v.loading=true;v.sourceError='';sbRender();
+        try {v.messages=await sbReadFull(current);}
+        catch(e){v.sourceError=sbStr(e?.message||String(e),300);}
+        finally {v.loading=false;if(sbView===v)sbRender();}
     }
     function sbSignature(msgs) {
         let hash=2166136261;
@@ -837,45 +868,50 @@
         const v=sbView;if(!v)return;
         const b=sbState(),r=b.records[v.key],job=sbJobs.get(v.key);
         const toc=v.el.querySelector('.sb-header button');if(toc)toc.disabled=!r||b.layout==='classic';
-        const msgs=sbMessages(), n=msgs.length, changed=r && (r.n!==n||r.signature!==sbSignature(msgs));
+        const msgs=v.messages, n=msgs?.length, hidden=msgs?.filter(m=>m.hidden).length||0, changed=r && (r.source!==2 || (msgs && (r.n!==n||r.signature!==sbSignature(msgs))));
         v.el.classList.toggle('sb-nodecor',!b.decor);
         v.el.classList.toggle('sb-noanim',!b.animation);
         v.body.replaceChildren();v.footer.replaceChildren();v.status.replaceChildren();
+        const reader=mk('div','sb-reader');v.body.append(reader);v.reader=reader;
         const actions=mk('div','sb-actions');v.footer.append(actions);
         if(job) {
             sbText(v.status,'span','',job.label);
             const bar=mk('progress','sb-progress');bar.max=Math.max(1,job.total);bar.value=job.done;v.status.append(bar);
             actions.append(sbButton('Остановить',()=>{job.cancel=true;job.label='Остановка после текущего запроса…';sbRender();}));
         } else if(v.error) sbText(v.status,'span','',v.error+(r?' · Прежний пересказ сохранён.':''));
-        else if(r) sbText(v.status,'span','',changed?'История изменилась · требуется обновление':'Сохранено до сообщения №'+r.n);
-        else sbText(v.status,'span','',n+' сообщений');
+        else if(v.loading) sbText(v.status,'span','','Читаем полный сохранённый чат…');
+        else if(v.sourceError) sbText(v.status,'span','',v.sourceError+(r?' · Старая книга доступна.':''));
+        else if(r) sbText(v.status,'span','',changed?'Нужно обновить · '+r.n+' → '+(n??'?')+' сообщ.':'Пересказ: '+r.n+' сообщ.'+(hidden?' · '+hidden+' скрытых':''));
+        else sbText(v.status,'span','',n==null?'Проверяем историю…':n+' сообщ.'+(hidden?' · '+hidden+' скрытых':''));
+        if(!job&&v.sourceError)actions.append(sbButton('Повторить чтение',()=>sbLoadView(v,sbCurrent())));
         if(!r) {
             v.contents=false;
-            const empty=mk('div','sb-empty');empty.append(sbIcon('book'));v.body.append(empty);
+            const empty=mk('div','sb-empty');empty.append(sbIcon('book'));reader.append(empty);
             sbText(empty,'h2','sb-heading',job?'Летописец собирает страницы…':'Ещё не написанная книга');
             sbText(empty,'p','sb-muted',job?'История анализируется по частям.':'Создайте пересказ, чтобы вспомнить сюжет, героев и последнюю сцену.');
-            if(!job)actions.append(sbButton(v.error?'Повторить':'Создать пересказ',()=>sbGenerate(v),'sb-btn sb-primary'));
+            if(!job&&!v.loading&&!v.sourceError)actions.append(sbButton(v.error?'Повторить':'Создать пересказ',()=>sbGenerate(v),'sb-btn sb-primary'));
+            actions.append(sbButton('Закрыть',sbClose));
             return;
         }
         v.page=Math.max(0,Math.min(5,v.page||0));
         const classic=b.layout==='classic', spread=!classic && matchMedia('(min-width: 760px)').matches && v.page!==0 && v.page!==5;
         v.body.classList.toggle('sb-classic',classic);
         if(v.contents) {
-            const toc=mk('div','sb-toc');v.body.append(toc);sbText(toc,'h2','sb-heading','Оглавление');
+            const toc=mk('div','sb-toc');reader.append(toc);sbText(toc,'h2','sb-heading','Оглавление');
             SB_NAMES.forEach((name,i)=>toc.append(sbButton((i?String(i).padStart(2,'0')+'  ·  ':'')+name,()=>{v.contents=false;sbGo(i);},'sb-btn sb-toc-item')));
         } else {
-            const pages=mk('div','sb-pages'+(spread?' sb-spread':''));v.body.append(pages);
+            const pages=mk('div','sb-pages'+(spread?' sb-spread':''));reader.append(pages);
             if(classic) for(let i=0;i<6;i++)sbPage(pages,i,r);
             else {const p=spread?(v.page%2?v.page:v.page-1):v.page;sbPage(pages,p,r);if(spread)sbPage(pages,p+1,r);}
         }
         if(!classic&&!v.contents) {
-            const nav=mk('div','sb-nav');v.footer.prepend(nav);
+            const nav=mk('div','sb-nav');v.body.append(nav);
             const prev=sbButton('‹',()=>sbTurn(-1));
             const next=sbButton('›',()=>sbTurn(1));
             prev.disabled=v.page===0;next.disabled=v.page===5;prev.setAttribute('aria-label','Предыдущая страница');next.setAttribute('aria-label','Следующая страница');
             nav.append(prev,mk('span','sb-muted',v.page===0?'Обложка':spread?((v.page%2?v.page:v.page-1)+'–'+(v.page%2?v.page+1:v.page))+' / 5':v.page+' / 5'),next);
         }
-        if(!job)actions.append(sbButton(changed?'Обновить пересказ':'Пересоздать пересказ',()=>sbGenerate(v)));
+        if(!job&&!v.loading&&!v.sourceError)actions.append(sbButton(changed?'Обновить':'Пересоздать',()=>sbGenerate(v),'sb-btn sb-refresh'));
         actions.append(sbButton('Вернуться в историю',sbClose,'sb-btn sb-primary'));
     }
     function sbTurn(delta) {
@@ -889,17 +925,19 @@
     function sbGo(p) {
         const v=sbView;if(!v)return;
         v.page=Math.min(5,Math.max(0,p));const r=sbState().records[v.key];if(r){r.page=v.page;save();}
-        sbRender();v.body.scrollTop=0;
+        sbRender();if(v.reader)v.reader.scrollTop=0;
     }
     async function sbGenerate(v) {
         const current=sbCurrent(),b=sbState(),s=S();
         if(!current||current.key!==v.key||sbJobs.has(v.key))return;
         if(!s.profileId){v.error='Выберите профиль подключения в Chat Digest.';sbRender();return;}
-        const msgs=sbMessages();if(!msgs.length){v.error='В чате нет сообщений для пересказа.';sbRender();return;}
-        const chunks=sbChunks(msgs),old=b.records[v.key],job={done:0,total:chunks.length+1,label:'Чтение истории…',cancel:false};
+        const old=b.records[v.key],job={done:0,total:1,label:'Чтение полного файла чата…',cancel:false};
         v.error='';sbJobs.set(v.key,job);sbRender();
         const repaint=()=>{if(sbView?.key===v.key)sbRender();};
         try {
+            const msgs=await sbReadFull(current);if(!msgs.length)throw new Error('В чате нет сообщений для пересказа.');
+            v.messages=msgs;if(sbView?.key===v.key)sbView.messages=msgs;
+            const chunks=sbChunks(msgs);job.total=chunks.length+1;repaint();
             let ledger='';
             for(let i=0;i<chunks.length;i++) {
                 if(job.cancel)throw new Error('Пересказ остановлен.');
@@ -912,8 +950,8 @@
             const result=await sbAsk(s.profileId,'Верни только JSON: {"title":"литературное название","subtitle":"короткий подзаголовок","theme":"'+Object.keys(SB_PALETTES).join('|')+'","symbol":"'+Object.keys(SB_ICONS).join('|')+'","prologue":"завязка и общий сюжет","events":[{"title":"событие","text":"факты"}],"cast":[{"name":"имя","icon":"один из допустимых символов","text":"роль, отношения и состояние"}],"threads":["незавершенная линия"],"last":"точная последняя сцена, место и участники"}. Для theme и symbol выбери ровно один ID из списка. Иконки cast из того же списка символов; не повторяй без необходимости. Не выдумывай. 5–12 ключевых событий, только значимые герои.','Сводка:\n'+ledger+'\nПоследние сообщения:\n'+chunks[chunks.length-1].slice(-7000),3800);
             if(job.cancel)throw new Error('Пересказ остановлен.');
             const r=sbNormalize(result);
-            if(old)Object.assign(r,{title:old.title,subtitle:old.subtitle,theme:old.theme,symbol:old.symbol});
-            Object.assign(r,{n:msgs.length,signature:sbSignature(msgs),at:Date.now(),page:old?.page||0});
+            if(old?.source===2)Object.assign(r,{title:old.title,subtitle:old.subtitle,theme:old.theme,symbol:old.symbol});
+            Object.assign(r,{source:2,n:msgs.length,hidden:msgs.filter(m=>m.hidden).length,signature:sbSignature(msgs),at:Date.now(),page:old?.source===2?old.page||0:0});
             b.records[v.key]=r;save();v.page=r.page;
         } catch(e) {v.error=sbStr(e?.message||String(e),300);if(sbView?.key===v.key)sbView.error=v.error;console.warn('[Chat Digest Storybook]',e);}
         finally {sbJobs.delete(v.key);repaint();}
@@ -936,7 +974,7 @@
         body.addEventListener('touchstart',e=>{const t=e.changedTouches[0];touch={x:t.clientX,y:t.clientY};},{passive:true});
         body.addEventListener('touchend',e=>{if(!touch||!sbView||sbView.contents||sbState().layout==='classic')return;const t=e.changedTouches[0],dx=t.clientX-touch.x,dy=t.clientY-touch.y;touch=null;if(Math.abs(dx)>65&&Math.abs(dx)>Math.abs(dy)*1.5)sbTurn(dx<0?1:-1);},{passive:true});
         el.addEventListener('keydown',e=>{if(sbState().layout==='classic'||sbView?.contents)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();sbTurn(e.key==='ArrowRight'?1:-1);}});
-        el.showModal();sbRender();close.focus();
+        el.showModal();sbLoadView(sbView,c);close.focus();
     }
     function sbVisit() {
         const c=sbCurrent(),b=sbState(),key=c?.key||null;
@@ -956,7 +994,8 @@
         '.sb-btn{font:inherit;font-size:.86em;line-height:1.2;min-height:36px;border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:8px;color:inherit;background:transparent;cursor:pointer;padding:7px 12px;white-space:normal;overflow-wrap:anywhere}.sb-btn:disabled{opacity:.35;cursor:default}.sb-btn:focus-visible{outline:2px solid var(--SmartThemeQuoteColor,currentColor);outline-offset:2px}.sb-primary{background:var(--SmartThemeQuoteColor,#777);color:var(--SmartThemeBlurTintColor,#222);font-weight:600;background:color-mix(in srgb,var(--SmartThemeQuoteColor,currentColor) 18%,transparent);color:inherit}',
         '.sb-body{overflow:auto;min-height:0;padding:14px;overscroll-behavior:contain;touch-action:pan-y}.sb-pages{display:grid;grid-template-columns:minmax(0,1fr);gap:3px;max-width:540px;margin:auto}.sb-spread{grid-template-columns:repeat(2,minmax(0,1fr));max-width:none;gap:3px}.sb-classic .sb-pages{gap:12px}.sb-page{min-width:0;position:relative;padding:clamp(16px,4vw,27px);border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:5px 12px 12px 5px;background:var(--SmartThemeChatTintColor,var(--SmartThemeBlurTintColor,#24262b));background:color-mix(in srgb,var(--SmartThemeBlurTintColor,#24262b) 92%,var(--SmartThemeBodyColor,#eee) 8%);overflow-wrap:anywhere;line-height:1.6;box-shadow:2px 3px 0 color-mix(in srgb,currentColor 14%,transparent);animation:sb-enter .18s ease-out}.sb-page-0{padding:0;border:0;background:none}.sb-cover{--sb-cover:var(--SmartThemeBlurTintColor,#263642);--sb-cover-ink:var(--SmartThemeBodyColor,#eee);background:var(--sb-cover);color:var(--sb-cover-ink);padding:14px;border:1px solid currentColor;border-left:7px double currentColor;border-radius:6px 13px 13px 6px;max-width:400px;margin:auto;box-shadow:3px 4px 0 #0003}.sb-frame{min-height:310px;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:14px;border:1px solid currentColor;padding:22px 15px;position:relative}.sb-frame:before,.sb-frame:after{content:"";width:12px;height:12px;position:absolute;border:1px solid currentColor;transform:rotate(45deg);background:var(--sb-cover);left:calc(50% - 6px)}.sb-frame:before{top:-7px}.sb-frame:after{bottom:-7px}.sb-emblem svg{width:70px;height:70px}.sb-title,.sb-heading{font-family:Georgia,"Times New Roman",serif;font-weight:normal;font-style:italic;line-height:1.25;color:inherit;margin:0;text-align:center}.sb-title{font-size:clamp(1.5rem,5vw,2.2rem)}.sb-heading{font-size:1.45em;margin:8px 0}.sb-subtitle{font-family:Georgia,serif;font-style:italic;margin:0}.sb-small{font-size:.72em;opacity:.8}.sb-center{text-align:center}.sb-roman{text-align:center;letter-spacing:.15em;font-size:.75em;margin-top:12px}.sb-ribbon{position:absolute;right:13px;top:0;width:13px;height:30px;background:var(--SmartThemeQuoteColor,currentColor);clip-path:polygon(0 0,100% 0,100% 100%,50% 77%,0 100%)}.sb-ornament{display:flex;align-items:center;gap:8px;margin:12px auto 20px;width:min(150px,70%);opacity:.7}.sb-ornament:before,.sb-ornament:after{content:"";height:1px;background:currentColor;flex:1}.sb-ornament svg{width:15px;height:15px}',
         '.sb-prose{margin:8px 0;white-space:pre-wrap;line-height:1.65}.sb-page-1 .sb-prose:first-letter{font-family:Georgia,serif;font-size:1.65em;font-weight:normal}.sb-events{padding-left:22px;margin:0}.sb-events li{padding-left:4px;margin:0 0 12px}.sb-person{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--SmartThemeBorderColor,#8885)}.sb-person-icon{border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:50%;width:36px;height:36px;display:grid;place-items:center;flex:none}.sb-person-body{min-width:0;flex:1}.sb-person p{margin:4px 0}.sb-threads{list-style:none;padding:0}.sb-threads li{display:flex;gap:8px;align-items:flex-start;margin:12px 0}.sb-threads svg{width:16px;height:16px;margin-top:4px}.sb-end{font-family:Georgia,serif;text-align:center;font-style:italic;margin:24px 0 12px}.sb-page-number{text-align:center;opacity:.65;font-size:.8em;margin-top:24px}.sb-muted{opacity:.8;font-size:.85em}.sb-empty{text-align:center;padding:24px 12px}.sb-empty>svg{width:48px;height:48px}.sb-toc{max-width:420px;margin:auto;display:grid;gap:8px}.sb-toc-item{text-align:left}.sb-status{padding:6px 14px;font-size:.78em;opacity:.85;flex-shrink:0;overflow-wrap:anywhere}.sb-progress{width:100%;height:7px;display:block;margin-top:5px;accent-color:var(--SmartThemeQuoteColor,currentColor)}.sb-footer{display:block;border-top:1px solid var(--SmartThemeBorderColor,currentColor)}.sb-nav,.sb-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.sb-actions{margin-top:5px;justify-content:flex-end}.sb-actions>*{flex:1 1 auto}.sb-nav .sb-btn{min-width:44px;font-size:1.2em}.sb-nodecor .sb-ribbon,.sb-nodecor .sb-ornament,.sb-nodecor .sb-frame:before,.sb-nodecor .sb-frame:after{display:none}.sb-nodecor .sb-frame{border-color:transparent}.sb-noanim .sb-page{animation:none}@keyframes sb-enter{from{opacity:.6;transform:translateX(4px)}to{opacity:1;transform:none}}@media(prefers-reduced-motion:reduce){.sb-page{animation:none}}@media(max-width:759px){.sb-dialog{width:96vw;max-width:96vw}.sb-body{padding:8px}.sb-header,.sb-footer{padding:8px}.sb-page{padding:18px 14px}.sb-page-0{padding:0}.sb-frame{min-height:250px}.sb-status{padding:4px 8px}.sb-actions .sb-btn{min-height:40px}}'
-    ].join('\n');
+    ].join('\n') + '\n' +
+    '.sb-dialog{height:min(820px,84vh);height:min(820px,84dvh);max-height:84dvh}.sb-body{flex:1;display:flex;flex-direction:column;overflow:hidden;padding:10px 12px 0;gap:4px}.sb-reader{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:0 3px 4px;touch-action:pan-y}.sb-pages{min-height:100%;align-items:stretch}.sb-page{min-height:100%;display:flex;flex-direction:column}.sb-page-number{margin-top:auto;padding-top:18px}.sb-page-0{min-height:100%;display:flex;justify-content:center;box-shadow:none}.sb-cover{width:min(100%,400px);display:flex;flex-direction:column;flex:1;min-height:0}.sb-frame{flex:1;min-height:0;gap:12px;padding:18px 12px}.sb-emblem svg{width:60px;height:60px}.sb-nav{flex-shrink:0;position:relative;max-width:540px;width:100%;align-self:center;gap:4px;padding:0 6px 4px}.sb-nav .sb-btn{border:0;min-width:40px;min-height:38px;padding:2px 10px;font-size:1.55em;background:transparent}.sb-nav .sb-btn:hover{background:color-mix(in srgb,currentColor 8%,transparent)}.sb-nav .sb-muted{font-size:.77em;font-style:italic}.sb-footer{padding:5px 12px 8px}.sb-status{padding:5px 12px;font-size:.73em}.sb-actions{margin-top:0;gap:6px;flex-wrap:wrap}.sb-actions .sb-btn{min-height:34px;padding:5px 10px}.sb-refresh{flex:0 1 auto!important;border-color:transparent;text-decoration:underline;text-underline-offset:3px}.sb-header{padding:7px 12px;gap:6px}.sb-header .sb-btn{min-height:34px;padding:5px 10px}.sb-classic .sb-pages{min-height:0}.sb-classic .sb-page{min-height:0}.sb-classic .sb-cover{min-height:280px}.sb-toc{width:100%;max-width:480px;margin:12px auto}.sb-toc-item{border:0;border-bottom:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:0;padding:10px 4px}.sb-dialog .sb-toc-item:hover{background:color-mix(in srgb,currentColor 7%,transparent)}@media(max-width:759px){.sb-dialog{height:82vh;height:82dvh;max-height:82dvh;width:96vw;max-width:96vw}.sb-body{padding:7px 6px 0}.sb-reader{padding:0 2px 3px}.sb-page{padding:16px 14px}.sb-page-0{padding:0}.sb-header{padding:6px 8px}.sb-header .sb-btn{min-height:34px;padding:5px 8px}.sb-brand{font-size:.76em;min-width:0}.sb-brand svg{width:18px;height:18px}.sb-frame{gap:10px;padding:16px 12px}.sb-cover{padding:10px}.sb-title{font-size:clamp(1.3rem,5vw,2rem)}.sb-status{padding:3px 8px}.sb-footer{padding:4px 8px 7px}.sb-actions .sb-btn{min-height:36px;padding:4px 8px}.sb-nav{padding-bottom:2px}.sb-nav .sb-btn{min-height:36px}.sb-page .sb-ornament{margin:8px auto 14px}}';
     function sbInit() {
         const style=mk('style','',SB_CSS);style.id='cd_storybook_css';document.head.append(style);
         const b=sbState(), settings=document.querySelector('#chat_digest_settings .inline-drawer-content');
