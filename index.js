@@ -724,7 +724,7 @@
         const s=S();
         s.storybook ??= {};
         const b=s.storybook;
-        for(const [k,v] of Object.entries({enabled:true,auto:true,away:72,layout:'book',decor:true,animation:true,coverColors:true,records:{},visits:{}})) if(!(k in b)) b[k]=v;
+        for(const [k,v] of Object.entries({enabled:true,auto:true,away:72,layout:'book',decor:true,animation:true,coverColors:true,retentionHours:48,records:{},visits:{}})) if(!(k in b)) b[k]=v;
         return b;
     }
     function sbCurrent() {
@@ -814,13 +814,53 @@
         if(!out.title||!out.prologue||!out.last) throw new Error('Пересказ неполный: нужны название, пролог и последняя сцена.');
         return out;
     }
-    let sbView=null, sbToast=null, sbActive=null;
+    let sbView=null, sbNotice=null, sbNoticeTimer=null, sbActive=null;
     const sbJobs=new Map();
+    function sbExpired(record, hours, now=Date.now()) {
+        return Number(hours)>0 && Number.isFinite(record?.at) && now-record.at>=Number(hours)*3600000;
+    }
+    function sbPrune(now=Date.now()) {
+        const b=sbState();let removed=0;
+        for(const [key,r] of Object.entries(b.records)) {
+            if(sbView?.key===key||sbJobs.has(key))continue;
+            if(sbExpired(r,b.retentionHours,now)){delete b.records[key];removed++;}
+        }
+        if(removed)save();
+        return removed;
+    }
+    function sbDismissNotice() {
+        clearTimeout(sbNoticeTimer);sbNoticeTimer=null;
+        sbNotice?.remove();sbNotice=null;
+    }
+    function sbNotify(current,last) {
+        sbDismissNotice();
+        const b=sbState(),record=b.records[current.key],notice=mk('aside','sb-notice');
+        notice.setAttribute('aria-label','Напоминание Storybook');
+        const icon=mk('div','sb-notice-book');icon.append(sbIcon(record?.symbol||'book'));
+        if(record&&b.coverColors){const [bg,fg]=SB_PALETTES[record.theme]||SB_PALETTES.modern;icon.style.background=bg;icon.style.color=fg;}
+        const content=mk('div','sb-notice-content');
+        const hours=Math.max(1,Math.floor((Date.now()-last)/3600000));
+        const elapsed=hours>=24?Math.floor(hours/24)+' дн.':hours+' ч.';
+        sbText(content,'div','sb-notice-eyebrow','STORYBOOK · '+elapsed+' отсутствия');
+        sbText(content,'b','sb-notice-title','История ждала вас…');
+        sbText(content,'p','sb-notice-text',record?.title||current.name+' · Вспомните, на чём остановились.');
+        const button=sbButton(record?'Открыть книгу':'Вспомнить историю',()=>{sbDismissNotice();if(sbCurrent()?.key===current.key)sbOpen();},'sb-notice-action');
+        button.append(sbIcon('book'));content.append(button);
+        const close=sbButton('×',sbDismissNotice,'sb-notice-close');close.setAttribute('aria-label','Закрыть напоминание');
+        notice.append(icon,content,close);
+        notice.addEventListener('keydown',e=>{if(e.key==='Escape')sbDismissNotice();});
+        document.body.append(notice);sbNotice=notice;
+        const arm=()=>{clearTimeout(sbNoticeTimer);sbNoticeTimer=setTimeout(sbDismissNotice,18000);};
+        notice.addEventListener('mouseenter',()=>clearTimeout(sbNoticeTimer));notice.addEventListener('mouseleave',arm);
+        notice.addEventListener('focusin',()=>clearTimeout(sbNoticeTimer));notice.addEventListener('focusout',e=>{if(!notice.contains(e.relatedTarget))arm();});
+        arm();
+    }
     function sbClose() {
         if(!sbView)return;
         const old=sbView; sbView=null;
         if(old.el.open)old.el.close(); old.el.remove();
         if(old.focus?.isConnected)old.focus.focus();
+        sbPrune();
     }
     function sbButton(label,action,cls='sb-btn') {
         const b=mk('button',cls,label); b.type='button'; b.addEventListener('click',action); return b;
@@ -954,12 +994,12 @@
             Object.assign(r,{source:2,n:msgs.length,hidden:msgs.filter(m=>m.hidden).length,signature:sbSignature(msgs),at:Date.now(),page:old?.source===2?old.page||0:0});
             b.records[v.key]=r;save();v.page=r.page;
         } catch(e) {v.error=sbStr(e?.message||String(e),300);if(sbView?.key===v.key)sbView.error=v.error;console.warn('[Chat Digest Storybook]',e);}
-        finally {sbJobs.delete(v.key);repaint();}
+        finally {sbJobs.delete(v.key);sbPrune();repaint();}
     }
     function sbOpen() {
         if(!S().enabled||!sbState().enabled)return;
         const c=sbCurrent();if(!c){toastr.info('Storybook: откройте личный чат персонажа.');return;}
-        if(sbView?.key===c.key)return;sbClose();if(sbToast){toastr.clear(sbToast);sbToast=null;}
+        if(sbView?.key===c.key)return;sbClose();sbDismissNotice();sbPrune();
         const el=mk('dialog','sb-dialog');el.setAttribute('aria-label','Ранее в этой истории');
         const header=mk('header','sb-header'), label=mk('div','sb-brand','Chat Digest · Storybook');
         label.prepend(sbIcon('book'));const toc=sbButton('Оглавление',()=>{if(sbView&&sbState().records[sbView.key]){sbView.contents=!sbView.contents;sbRender();}});
@@ -980,12 +1020,12 @@
         const c=sbCurrent(),b=sbState(),key=c?.key||null;
         if(key===sbActive)return;
         if(sbActive){b.visits[sbActive]=Date.now();save();}
-        sbActive=key;sbClose();if(sbToast){toastr.clear(sbToast);sbToast=null;}
+        sbActive=key;sbClose();sbDismissNotice();sbPrune();
         if(!key||!S().enabled||!b.enabled)return;
         const msgs=sbMessages(), last=b.visits[key]||Date.parse(msgs[msgs.length-1]?.date||'');
         b.visits[key]=Date.now();save();
         if(b.auto&&msgs.length>2&&Number.isFinite(last)&&Date.now()-last>=Math.max(1,b.away)*3600000) {
-            sbToast=toastr.info('Давно не были в этой истории? Нажмите, чтобы открыть книгу.','С возвращением!',{closeButton:true,timeOut:12000,extendedTimeOut:4000,onclick:()=>{if(sbCurrent()?.key===key)sbOpen();}});
+            sbNotify(c,last);
         }
     }
     const SB_CSS = [
@@ -997,14 +1037,19 @@
     ].join('\n') + '\n' +
     '.sb-dialog{height:min(820px,84vh);height:min(820px,84dvh);max-height:84dvh}.sb-body{flex:1;display:flex;flex-direction:column;overflow:hidden;padding:10px 12px 0;gap:4px}.sb-reader{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:0 3px 4px;touch-action:pan-y}.sb-pages{min-height:100%;align-items:stretch}.sb-page{min-height:100%;display:flex;flex-direction:column}.sb-page-number{margin-top:auto;padding-top:18px}.sb-page-0{min-height:100%;display:flex;justify-content:center;box-shadow:none}.sb-cover{width:min(100%,400px);display:flex;flex-direction:column;flex:1;min-height:0}.sb-frame{flex:1;min-height:0;gap:12px;padding:18px 12px}.sb-emblem svg{width:60px;height:60px}.sb-nav{flex-shrink:0;position:relative;max-width:540px;width:100%;align-self:center;gap:4px;padding:0 6px 4px}.sb-nav .sb-btn{border:0;min-width:40px;min-height:38px;padding:2px 10px;font-size:1.55em;background:transparent}.sb-nav .sb-btn:hover{background:color-mix(in srgb,currentColor 8%,transparent)}.sb-nav .sb-muted{font-size:.77em;font-style:italic}.sb-footer{padding:5px 12px 8px}.sb-status{padding:5px 12px;font-size:.73em}.sb-actions{margin-top:0;gap:6px;flex-wrap:wrap}.sb-actions .sb-btn{min-height:34px;padding:5px 10px}.sb-refresh{flex:0 1 auto!important;border-color:transparent;text-decoration:underline;text-underline-offset:3px}.sb-header{padding:7px 12px;gap:6px}.sb-header .sb-btn{min-height:34px;padding:5px 10px}.sb-classic .sb-pages{min-height:0}.sb-classic .sb-page{min-height:0}.sb-classic .sb-cover{min-height:280px}.sb-toc{width:100%;max-width:480px;margin:12px auto}.sb-toc-item{border:0;border-bottom:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:0;padding:10px 4px}.sb-dialog .sb-toc-item:hover{background:color-mix(in srgb,currentColor 7%,transparent)}@media(max-width:759px){.sb-dialog{height:82vh;height:82dvh;max-height:82dvh;width:96vw;max-width:96vw}.sb-body{padding:7px 6px 0}.sb-reader{padding:0 2px 3px}.sb-page{padding:16px 14px}.sb-page-0{padding:0}.sb-header{padding:6px 8px}.sb-header .sb-btn{min-height:34px;padding:5px 8px}.sb-brand{font-size:.76em;min-width:0}.sb-brand svg{width:18px;height:18px}.sb-frame{gap:10px;padding:16px 12px}.sb-cover{padding:10px}.sb-title{font-size:clamp(1.3rem,5vw,2rem)}.sb-status{padding:3px 8px}.sb-footer{padding:4px 8px 7px}.sb-actions .sb-btn{min-height:36px;padding:4px 8px}.sb-nav{padding-bottom:2px}.sb-nav .sb-btn{min-height:36px}.sb-page .sb-ornament{margin:8px auto 14px}}';
     function sbInit() {
-        const style=mk('style','',SB_CSS);style.id='cd_storybook_css';document.head.append(style);
+        const style=mk('style','',SB_CSS+'\n'+[
+            '.sb-notice{position:fixed;z-index:29000;top:max(56px,calc(env(safe-area-inset-top,0px) + 52px));right:max(12px,env(safe-area-inset-right,0px));width:min(360px,calc(100vw - 24px));display:flex;align-items:flex-start;gap:12px;padding:14px 12px;border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:14px;color:var(--SmartThemeBodyColor,#ececec);background:var(--SmartThemeBlurTintColor,#24262b);background:color-mix(in srgb,var(--SmartThemeBlurTintColor,#24262b) 96%,var(--SmartThemeBodyColor,#eee) 4%);box-shadow:0 6px 24px #0005;font:inherit;box-sizing:border-box;animation:sb-notice-in .25s ease-out}',
+            '.sb-notice *{box-sizing:border-box}.sb-notice-book{width:53px;height:68px;flex:0 0 53px;border:1px solid currentColor;border-left:4px double currentColor;border-radius:4px 8px 8px 4px;display:grid;place-items:center;position:relative;background:color-mix(in srgb,var(--SmartThemeQuoteColor,currentColor) 12%,transparent)}.sb-notice-book:after{content:"";position:absolute;inset:5px;border:1px solid currentColor;opacity:.5;border-radius:2px;pointer-events:none}.sb-notice-book svg{width:25px;height:25px}.sb-notice-content{flex:1;min-width:0;display:grid;gap:5px;overflow-wrap:anywhere}.sb-notice-eyebrow{font-size:.65em;letter-spacing:.07em;opacity:.75}.sb-notice-title{font-family:Georgia,"Times New Roman",serif;font-size:1.04em;font-style:italic;font-weight:normal;line-height:1.2}.sb-notice-text{font-size:.8em;line-height:1.4;margin:0;opacity:.85}.sb-notice-action,.sb-notice-close{font:inherit;color:inherit;cursor:pointer;background:transparent;border:0;padding:0}.sb-notice-action{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.8em;min-height:32px;text-align:left;border-top:1px solid var(--SmartThemeBorderColor,currentColor);margin-top:3px;padding-top:5px}.sb-notice-action svg{width:17px;height:17px}.sb-notice-close{flex:none;font-size:1.3em;width:30px;height:30px;line-height:1}.sb-notice-action:focus-visible,.sb-notice-close:focus-visible{outline:2px solid currentColor;outline-offset:2px}@keyframes sb-notice-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}@media(prefers-reduced-motion:reduce){.sb-notice{animation:none}}'
+        ].join('\n'));style.id='cd_storybook_css';document.head.append(style);
         const b=sbState(), settings=document.querySelector('#chat_digest_settings .inline-drawer-content');
+        sbPrune();setInterval(()=>{if(!document.hidden)sbPrune();},60000);
         if(settings) {
             const panel=mk('div','');panel.style.cssText='border-top:1px solid var(--SmartThemeBorderColor,currentColor);margin-top:14px;padding-top:10px;display:grid;gap:6px';
             sbText(panel,'b','','Storybook · Ранее в этой истории');
-            const check=(key,label)=>{const l=mk('label','checkbox_label'),i=mk('input','');i.type='checkbox';i.checked=!!b[key];i.onchange=()=>{b[key]=i.checked;save();if(!b.enabled)sbClose();sbRender();};l.append(i,document.createTextNode(label));panel.append(l);};
+            const check=(key,label)=>{const l=mk('label','checkbox_label'),i=mk('input','');i.type='checkbox';i.checked=!!b[key];i.onchange=()=>{b[key]=i.checked;save();if(!b.enabled)sbClose();if(!b.enabled||!b.auto)sbDismissNotice();sbRender();};l.append(i,document.createTextNode(label));panel.append(l);};
             check('enabled','Включить Storybook');check('auto','Напоминать при возвращении');
             const away=mk('select','text_pole');for(const h of [4,12,24,72,168,720]){const o=mk('option','',h<24?h+' ч':h/24+' дн.');o.value=h;away.append(o);}away.value=String(b.away);away.onchange=()=>{b.away=Number(away.value);save();};sbText(panel,'label','','После отсутствия');panel.append(away);
+            const retention=mk('select','text_pole');for(const [h,label] of [[24,'1 день'],[48,'2 дня (по умолчанию)'],[0,'Не удалять автоматически']]){const o=mk('option','',label);o.value=h;retention.append(o);}retention.value=String(b.retentionHours);retention.onchange=()=>{b.retentionHours=Number(retention.value);save();sbPrune();sbRender();};sbText(panel,'label','','Хранить готовую книгу после создания');panel.append(retention);sbText(panel,'small','sb-muted','Удаляется только временный пересказ. Чаты, мемори и короткие описания остаются. Открытая книга не удаляется до закрытия.');
             const layout=mk('select','text_pole');for(const [id,title] of [['book','Storybook — книга'],['classic','Classic — компактный пересказ']]){const o=mk('option','',title);o.value=id;layout.append(o);}layout.value=b.layout;layout.onchange=()=>{b.layout=layout.value;save();sbRender();};panel.append(layout);
             check('coverColors','Цвет обложки по сюжету');check('decor','Книжный декор');check('animation','Анимация перелистывания');
             panel.append(sbButton('Открыть пересказ текущего чата',sbOpen));
@@ -1016,6 +1061,7 @@
         const c=ctx();c.eventSource?.on(c.event_types?.CHAT_CHANGED||'chat_changed',sbVisit);
         window.addEventListener('pagehide',()=>{if(sbActive){b.visits[sbActive]=Date.now();save();}});
         document.addEventListener('visibilitychange',()=>{
+            if(document.hidden)sbDismissNotice();else sbPrune();
             if(document.hidden&&sbActive){b.visits[sbActive]=Date.now();save();}
             else if(!document.hidden&&!sbView){sbActive=null;sbVisit();}
         });
@@ -1028,7 +1074,7 @@
         $('head').append(`<style id="cd_css">${CSS}</style>`);
         renderSettings();
         try { sbInit(); } catch(e) { console.error('[Chat Digest Storybook] init',e); }
-        const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov,.sb-dialog,#cd_storybook_menu');
+        const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov,.sb-dialog,.sb-notice,#cd_storybook_menu');
         new MutationObserver((muts) => { if (!muts.every(m => ours(m.target))) schedule(); }).observe(document.body, { childList: true, subtree: true });
         schedule();
     });
