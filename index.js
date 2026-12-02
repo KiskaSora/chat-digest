@@ -39,7 +39,7 @@
         for (const k in DEFAULTS) if (!(k in s)) s[k] = structuredClone(DEFAULTS[k]);
         if (s.ver !== 3) {
             s.prompt = DEFAULTS.prompt; s.samples = 12; s.charsPerMsg = 350; s.maxTokens = 300;
-            s.digests = {}; s.meta = {}; s.ver = 3; save();
+            s.digests ??= {}; s.meta ??= {}; s.ver = 3; save();
         }
         return s;
     }
@@ -744,7 +744,7 @@
     }
     function sbSignature(msgs) {
         let hash=2166136261;
-        for(const m of msgs) for(const ch of m.name+'\0'+m.text+'\1') hash=Math.imul(hash^ch.charCodeAt(0),16777619);
+        for(const m of msgs) for(const ch of m.name+'\u0000'+m.text+'\u0001') hash=Math.imul(hash^ch.charCodeAt(0),16777619);
         return (hash>>>0).toString(16);
     }
     function sbChunks(msgs) {
@@ -806,6 +806,7 @@
             const emblem=mk('div','sb-emblem');emblem.append(sbIcon(r.symbol));frame.append(emblem);
             sbText(frame,'h2','sb-title',r.title);sbText(frame,'p','sb-subtitle',r.subtitle||'История ещё не окончена');
             sbText(frame,'div','sb-small',r.n+' сообщений');
+            if(sbState().layout!=='classic')frame.append(sbButton('Открыть книгу',()=>sbGo(1)));
             return;
         }
         const ribbon=mk('span','sb-ribbon');ribbon.setAttribute('aria-hidden','true');el.append(ribbon);
@@ -835,6 +836,7 @@
     function sbRender() {
         const v=sbView;if(!v)return;
         const b=sbState(),r=b.records[v.key],job=sbJobs.get(v.key);
+        const toc=v.el.querySelector('.sb-header button');if(toc)toc.disabled=!r||b.layout==='classic';
         const msgs=sbMessages(), n=msgs.length, changed=r && (r.n!==n||r.signature!==sbSignature(msgs));
         v.el.classList.toggle('sb-nodecor',!b.decor);
         v.el.classList.toggle('sb-noanim',!b.animation);
@@ -848,6 +850,7 @@
         else if(r) sbText(v.status,'span','',changed?'История изменилась · требуется обновление':'Сохранено до сообщения №'+r.n);
         else sbText(v.status,'span','',n+' сообщений');
         if(!r) {
+            v.contents=false;
             const empty=mk('div','sb-empty');empty.append(sbIcon('book'));v.body.append(empty);
             sbText(empty,'h2','sb-heading',job?'Летописец собирает страницы…':'Ещё не написанная книга');
             sbText(empty,'p','sb-muted',job?'История анализируется по частям.':'Создайте пересказ, чтобы вспомнить сюжет, героев и последнюю сцену.');
@@ -867,13 +870,21 @@
         }
         if(!classic&&!v.contents) {
             const nav=mk('div','sb-nav');v.footer.prepend(nav);
-            const prev=sbButton('‹',()=>sbGo(v.page===5&&matchMedia('(min-width: 760px)').matches?3:spread?Math.max(0,(v.page%2?v.page:v.page-1)-2):v.page-1));
-            const next=sbButton('›',()=>sbGo(spread?(v.page%2?v.page:v.page-1)+2:v.page+1));
+            const prev=sbButton('‹',()=>sbTurn(-1));
+            const next=sbButton('›',()=>sbTurn(1));
             prev.disabled=v.page===0;next.disabled=v.page===5;prev.setAttribute('aria-label','Предыдущая страница');next.setAttribute('aria-label','Следующая страница');
             nav.append(prev,mk('span','sb-muted',v.page===0?'Обложка':spread?((v.page%2?v.page:v.page-1)+'–'+(v.page%2?v.page+1:v.page))+' / 5':v.page+' / 5'),next);
         }
         if(!job)actions.append(sbButton(changed?'Обновить пересказ':'Пересоздать пересказ',()=>sbGenerate(v)));
         actions.append(sbButton('Вернуться в историю',sbClose,'sb-btn sb-primary'));
+    }
+    function sbTurn(delta) {
+        const v=sbView;if(!v)return;
+        const wide=matchMedia('(min-width: 760px)').matches;
+        const p=v.page;
+        if(!wide||p===0||p===5) return sbGo(wide&&p===5&&delta<0?3:p+delta);
+        const first=p%2?p:p-1;
+        sbGo(first+2*delta);
     }
     function sbGo(p) {
         const v=sbView;if(!v)return;
@@ -913,7 +924,7 @@
         if(sbView?.key===c.key)return;sbClose();if(sbToast){toastr.clear(sbToast);sbToast=null;}
         const el=mk('dialog','sb-dialog');el.setAttribute('aria-label','Ранее в этой истории');
         const header=mk('header','sb-header'), label=mk('div','sb-brand','Chat Digest · Storybook');
-        label.prepend(sbIcon('book'));const toc=sbButton('Оглавление',()=>{if(sbView){sbView.contents=!sbView.contents;sbRender();}});
+        label.prepend(sbIcon('book'));const toc=sbButton('Оглавление',()=>{if(sbView&&sbState().records[sbView.key]){sbView.contents=!sbView.contents;sbRender();}});
         const close=sbButton('×',sbClose);close.setAttribute('aria-label','Закрыть');header.append(label,toc,close);
         const body=mk('main','sb-body'), status=mk('div','sb-status'), footer=mk('footer','sb-footer');
         status.setAttribute('role','status');status.setAttribute('aria-live','polite');el.append(header,body,status,footer);
@@ -923,8 +934,8 @@
         el.addEventListener('click',e=>{if(e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)sbClose();}});
         let touch=null;
         body.addEventListener('touchstart',e=>{const t=e.changedTouches[0];touch={x:t.clientX,y:t.clientY};},{passive:true});
-        body.addEventListener('touchend',e=>{if(!touch||!sbView||sbView.contents||sbState().layout==='classic')return;const t=e.changedTouches[0],dx=t.clientX-touch.x,dy=t.clientY-touch.y;touch=null;if(Math.abs(dx)>65&&Math.abs(dx)>Math.abs(dy)*1.5)sbGo(sbView.page+(dx<0?1:-1));},{passive:true});
-        el.addEventListener('keydown',e=>{if(sbState().layout==='classic'||sbView?.contents)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();sbGo(sbView.page+(e.key==='ArrowRight'?1:-1));}});
+        body.addEventListener('touchend',e=>{if(!touch||!sbView||sbView.contents||sbState().layout==='classic')return;const t=e.changedTouches[0],dx=t.clientX-touch.x,dy=t.clientY-touch.y;touch=null;if(Math.abs(dx)>65&&Math.abs(dx)>Math.abs(dy)*1.5)sbTurn(dx<0?1:-1);},{passive:true});
+        el.addEventListener('keydown',e=>{if(sbState().layout==='classic'||sbView?.contents)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();sbTurn(e.key==='ArrowRight'?1:-1);}});
         el.showModal();sbRender();close.focus();
     }
     function sbVisit() {
@@ -965,7 +976,10 @@
         addMenu();new MutationObserver(addMenu).observe(document.body,{childList:true,subtree:true});
         const c=ctx();c.eventSource?.on(c.event_types?.CHAT_CHANGED||'chat_changed',sbVisit);
         window.addEventListener('pagehide',()=>{if(sbActive){b.visits[sbActive]=Date.now();save();}});
-        document.addEventListener('visibilitychange',()=>{if(document.hidden&&sbActive){b.visits[sbActive]=Date.now();save();}});
+        document.addEventListener('visibilitychange',()=>{
+            if(document.hidden&&sbActive){b.visits[sbActive]=Date.now();save();}
+            else if(!document.hidden&&!sbView){sbActive=null;sbVisit();}
+        });
         matchMedia('(min-width: 760px)').addEventListener?.('change',()=>{if(sbView)sbRender();});
         sbVisit();
     }
@@ -975,7 +989,7 @@
         $('head').append(`<style id="cd_css">${CSS}</style>`);
         renderSettings();
         try { sbInit(); } catch(e) { console.error('[Chat Digest Storybook] init',e); }
-        const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov');
+        const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov,.sb-dialog,#cd_storybook_menu');
         new MutationObserver((muts) => { if (!muts.every(m => ours(m.target))) schedule(); }).observe(document.body, { childList: true, subtree: true });
         schedule();
     });
