@@ -99,3 +99,25 @@ test('compact settings markup has unique IDs and complete tab/setting targets',(
  for(const id of ['cd_enabled','cd_auto','cd_autostale','cd_stale','cd_profile','cd_book_profile','cd_book_mode','cd_book_context','cd_rpm','cd_delay','cd_retries','cd_timeout','cd_book_steps','cd_samples','cd_chars','cd_tokens','cd_list','cd_all','cd_export','cd_import','cd_reset','cds_prompt','cds_selectors','cds_book_enabled','cds_book_auto','cds_away','cds_retention','cds_layout','cds_decor','cds_coverColors','cds_animation','cds_open_book','cds_reset_books','cds_stop_book'])assert.ok(ids.includes(id),id);
  assert.equal((source.match(/settings\.append\(panel\)/g)||[]).length,0);
 });
+
+
+const libraryBody=source.split('// CD_LIBRARY_START')[1].split('// CD_LIBRARY_END')[0];
+const L=vm.runInNewContext(libraryBody+'\ncreateLibraryTools();');
+const shelf=()=>Object.fromEntries(Array.from({length:27},(_,i)=>['a.png|chat'+i,{title:'Story '+i,subtitle:'note',cast:[{name:i===7?'Локи':'Тодзи'}],n:i,at:100+i,pinned:i%2===0}]));
+test('library search, favorites, character, sorting and pagination',()=>{
+ const rows=L.rows(shelf(),()=> 'Герой');
+ assert.equal(L.select(rows).items.length,12);assert.equal(L.select(rows).pages,3);assert.equal(L.select(rows,{page:99}).page,2);assert.equal(L.select(rows,{query:'герой локи'}).total,1);assert.equal(L.select(rows,{filter:'pinned'}).total,14);assert.equal(L.select(rows,{avatar:'missing'}).total,0);assert.equal(L.select(rows,{sort:'largest'}).items[0].r.n,26);
+});
+test('book backup omits checkpoints and fingerprints; import never overwrites',()=>{
+ const records=shelf();records['a.png|chat0'].signature='private';
+ const packed=L.pack(records,1000);assert.equal(packed.books['a.png|chat0'].signature,undefined);assert.equal(packed.progress,undefined);
+ const p=L.unpack(packed,r=>({title:r.title}),1234);assert.equal(p.books[0][1].source,0);assert.equal(p.books[0][1].retentionAt,1234);
+ const target={'a.png|chat0':{title:'KEEP'}},result=L.merge(target,p,k=>k==='a.png|chat1');assert.equal(result.added,25);assert.equal(result.skipped,2);assert.equal(target['a.png|chat0'].title,'KEEP');
+});
+test('invalid file and malformed records are rejected',()=>{
+ assert.throws(()=>L.unpack({app:'wrong'},x=>x));
+ const p=L.unpack({app:'chat-digest-storybook',v:1,books:{'bad':{title:'x'},'a|b':null,'a|c':{title:'ok'}}},x=>x);assert.equal(p.invalid,2);assert.equal(p.books.length,1);assert.equal(L.validKey('a|b|c'),false);
+});
+test('library reader is isolated from chat generation and shelf is accessible',()=>{
+ assert.ok(source.includes('if(v.archive||!current'));assert.ok(source.includes('if(archive)sbRender();else sbLoadView(sbView,c)'));assert.ok(source.includes('id="cds_library"'));assert.ok(source.includes('cd_library_menu'));
+});

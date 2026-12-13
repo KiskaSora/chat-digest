@@ -862,7 +862,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
  <div class="inline-drawer-toggle inline-drawer-header"><b>Chat Digest</b><span id="cd_hdr"></span><span class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></span></div>
  <div class="inline-drawer-content">
   <div class="cds-shell">
-   <div class="cds-top"><span class="cds-brand"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Storybook <small>1.6</small></span><label class="cds-switch" title="Включить Chat Digest"><input id="cd_enabled" type="checkbox"><span>Вкл.</span></label></div>
+   <div class="cds-top"><span class="cds-brand"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Storybook <small>1.7</small></span><label class="cds-switch" title="Включить Chat Digest"><input id="cd_enabled" type="checkbox"><span>Вкл.</span></label></div>
    <div class="cds-stats"><span><b id="cds_digest_count">0</b> описаний</span><span><b id="cds_book_count">0</b> книг</span><span><b id="cds_draft_count">0</b> черн.</span></div>
    <div class="cds-tabs" role="tablist" aria-label="Разделы Chat Digest">
     <button type="button" id="cds_tab_digest" data-cd-tab="digest" role="tab" aria-controls="cds_p_digest"><i class="fa-solid fa-list" aria-hidden="true"></i> Описания</button>
@@ -878,6 +878,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
    </section>
    <section id="cds_p_book" data-cd-panel="book" role="tabpanel" aria-labelledby="cds_tab_book" class="cds-panel" hidden>
     <div class="cds-current"><i class="fa-solid fa-book" aria-hidden="true"></i><div><b id="cds_current_title">Текущий чат</b><small id="cds_current_state">Нет книги</small></div><button type="button" id="cds_open_book" class="cds-primary">Открыть</button></div>
+    <button type="button" id="cds_library" class="cds-library-link"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Моя библиотека <span id="cds_library_count">0</span></button>
     <label class="cds-switch cds-row"><input id="cds_book_enabled" type="checkbox"><span>Включить книги</span></label>
     <label class="cds-switch cds-row"><input id="cds_book_auto" type="checkbox"><span>Напоминать при возвращении</span></label>
     <div class="cds-grid"><label>После отсутствия<select id="cds_away" class="text_pole"></select></label><label>Хранить книгу<select id="cds_retention" class="text_pole" title="Закреплённые книги не удаляются; черновики хранятся 7 дней."></select></label></div>
@@ -928,7 +929,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         if(!cdSettingsRoot?.isConnected)return;
         const s=S(),b=sbState(),c=sbCurrent(),r=c&&b.records[c.key],draft=c&&b.progress[c.key]?.draft;
         cdText('cds_digest_count',Object.keys(s.digests).length);cdText('cds_book_count',Object.keys(b.records).length);
-        cdText('cds_draft_count',Object.values(b.progress).filter(x=>x?.draft).length);
+        cdText('cds_draft_count',Object.values(b.progress).filter(x=>x?.draft).length);cdText('cds_library_count',Object.keys(b.records).length);
         cdText('cds_current_title',r?.title||c?.name||'Открой личный чат');
         cdText('cds_current_state',c?(draft?'Есть черновик · можно продолжить':r?(r.n+' сообщ.'+(r.pinned?' · закреплена':'')):'Книга ещё не создана'):'Нет активной истории');
         const open=cdSettingsRoot.querySelector('#cds_open_book');open.disabled=!s.enabled||!b.enabled||!c;cdText('cds_open_book',draft?'Продолжить':r?'Открыть':'Создать');
@@ -1003,8 +1004,8 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         click('cd_list',openList);click('cd_all',()=>{warned=false;failed.clear();failMsg.clear();generateAll().catch(e=>toastr.error(String(e.message||e)));});
         click('cd_export',exportJson);click('cd_import',importJson);
         click('cd_reset',()=>{if(running)return toastr.warning('Сначала завершите очередь описаний.');if(!confirm('Удалить все короткие описания, включая правленые вручную?'))return;s.digests={};s.meta={};failed.clear();failMsg.clear();save();renderList();applyAll();cdRefreshSettings();toastr.info('Описания удалены');});
-        click('cds_reset_books',()=>{if(sbJobs.size)return toastr.warning('Сначала остановите генерацию книг.');if(!confirm('Удалить все книги, черновики и закреплённые пересказы? Короткие описания останутся.'))return;b.records={};b.progress={};save();sbRender();cdRefreshSettings();});
-        click('cds_prompt',()=>cdEditAdvanced('prompt'));click('cds_selectors',()=>cdEditAdvanced('selectors'));click('cds_open_book',sbOpen);
+        click('cds_reset_books',()=>{if(sbJobs.size)return toastr.warning('Сначала остановите генерацию книг.');if(!confirm('Удалить все книги, черновики и закреплённые пересказы? Короткие описания останутся.'))return;b.records={};b.progress={};save();sbRender();cdRefreshSettings();sbLibraryRender();});
+        click('cds_prompt',()=>cdEditAdvanced('prompt'));click('cds_selectors',()=>cdEditAdvanced('selectors'));click('cds_open_book',()=>sbOpen());click('cds_library',()=>sbLibraryOpen());
         click('cds_stop_book',()=>{const c=sbCurrent(),job=c&&sbJobs.get(c.key);if(!job)return;job.cancel=true;job.controller.abort();job.label='Остановка · готовые части сохраняются…';sbRender();cdRefreshSettings();});
         const tabs=[...root.querySelectorAll('[data-cd-tab]')],panels=[...root.querySelectorAll('[data-cd-panel]')],subtabs=[...root.querySelectorAll('[data-cd-sub]')],pages=[...root.querySelectorAll('[data-cd-page]')];
         function sub(id){const group=id.split(':')[0];for(const e of subtabs)if(e.dataset.cdSub.startsWith(group+':'))e.setAttribute('aria-pressed',String(e.dataset.cdSub===id));for(const e of pages)if(e.dataset.cdPage.startsWith(group+':'))e.hidden=e.dataset.cdPage!==id;}
@@ -1168,10 +1169,63 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         if(!out.title||!out.prologue||!out.last) throw new Error('Пересказ неполный: нужны название, пролог и последняя сцена.');
         return out;
     }
+    // CD_LIBRARY_START
+    function createLibraryTools(){
+    const VERSION=1,PAGE=12,MAX_FILE=20*1024*1024,MAX_BOOKS=500;
+    const validKey=k=>typeof k==='string'&&k.length<=1024&&k.indexOf('|')>0&&k.indexOf('|')===k.lastIndexOf('|')&&k.indexOf('|')<k.length-1&&!/[\x00-\x1f\x7f]/.test(k);
+    const safeTime=(n,fallback=0)=>Number.isFinite(n)&&n>=0&&n<=8640000000000000?n:fallback;
+    const count=(n,cap=100000000)=>Number.isInteger(n)&&n>=0?Math.min(n,cap):0;
+    function rows(records,resolve,progress={}){
+        return Object.entries(records||{}).filter(([k,r])=>validKey(k)&&r&&typeof r.title==='string').map(([key,r])=>{
+            const [avatar,file]=key.split('|'),character=resolve(avatar)||avatar;
+            return {key,r,avatar,file,character,read:safeTime(r.readAt),created:safeTime(r.at),draft:!!progress[key]?.draft};
+        });
+    }
+    function select(rows,{query='',filter='all',avatar='',sort='recent',page=0}={}){
+        const words=String(query).toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+        const result=rows.filter(x=>{
+            if(avatar&&x.avatar!==avatar)return false;
+            if(filter==='pinned'&&!x.r.pinned||filter==='temporary'&&x.r.pinned)return false;
+            const hay=[x.character,x.file,x.r.title,x.r.subtitle,...(Array.isArray(x.r.cast)?x.r.cast.map(p=>p?.name):[])].join(' ').toLocaleLowerCase();
+            return words.every(w=>hay.includes(w));
+        });
+        const title=(a,b)=>a.r.title.localeCompare(b.r.title,'ru'),recent=(a,b)=>(b.read||b.created)-(a.read||a.created);
+        const cmp={recent,newest:(a,b)=>b.created-a.created,largest:(a,b)=>count(b.r.n)-count(a.r.n),title,character:(a,b)=>a.character.localeCompare(b.character,'ru')||title(a,b)};
+        result.sort((a,b)=>(Object.hasOwn(cmp,sort)?cmp[sort]:recent)(a,b)||a.key.localeCompare(b.key));
+        const pages=Math.max(1,Math.ceil(result.length/PAGE)),p=Math.max(0,Math.min(pages-1,Number.isInteger(page)?page:0));
+        return {items:result.slice(p*PAGE,(p+1)*PAGE),total:result.length,pages,page:p};
+    }
+    function pack(records,now=Date.now()){
+        return {app:'chat-digest-storybook',v:VERSION,at:new Date(now).toISOString(),books:Object.fromEntries(Object.entries(records||{}).filter(([k,r])=>validKey(k)&&r&&typeof r.title==='string').map(([k,r])=>[k,{
+            title:r.title,subtitle:r.subtitle,theme:r.theme,symbol:r.symbol,prologue:r.prologue,events:r.events,cast:r.cast,threads:r.threads,last:r.last,n:r.n,hidden:r.hidden,at:r.at,readAt:r.readAt,page:r.page,pinned:!!r.pinned,sampled:!!r.sampled,mode:r.mode
+        }]))};
+    }
+    function unpack(data,normalize,now=Date.now()){
+        if(!data||data.app!=='chat-digest-storybook'||data.v!==VERSION||!data.books||typeof data.books!=='object'||Array.isArray(data.books))throw Error('Это не резервная копия книг Storybook.');
+        const entries=Object.entries(data.books);if(entries.length>MAX_BOOKS)throw Error('В одном файле допускается до '+MAX_BOOKS+' книг.');
+        const books=[];let invalid=0;
+        for(const [key,r] of entries){
+            try{
+                if(!validKey(key)||!r||typeof r!=='object'||Array.isArray(r))throw Error('key');
+                books.push([key,{...normalize(r),source:0,n:count(r.n),hidden:Math.min(count(r.n),count(r.hidden)),at:safeTime(r.at,now),retentionAt:now,readAt:safeTime(r.readAt),page:count(r.page,5),pinned:r.pinned===true,sampled:r.sampled===true,mode:['express','balanced','literary','archive'].includes(r.mode)?r.mode:'balanced'}]);
+            }catch{invalid++;}
+        }return {books,invalid};
+    }
+    function merge(records,parsed,busy=()=>false){
+        let added=0,skipped=0;
+        for(const [key,r] of parsed.books){if(Object.hasOwn(records,key)||busy(key)){skipped++;continue;}records[key]=r;added++;}
+        return {added,skipped,invalid:parsed.invalid};
+    }
+    return {VERSION,PAGE,MAX_FILE,MAX_BOOKS,validKey,rows,select,pack,unpack,merge};
+}
+    // CD_LIBRARY_END
+    const libraryTools=createLibraryTools();
+    let sbLibrary=null;
     let sbView=null, sbNotice=null, sbNoticeTimer=null, sbActive=null;
     const sbJobs=new Map();
     function sbExpired(record, hours, now=Date.now()) {
-        return !record?.pinned && Number(hours)>0 && Number.isFinite(record?.at) && now-record.at>=Number(hours)*3600000;
+        const at=record?.retentionAt??record?.at;
+        return !record?.pinned && Number(hours)>0 && Number.isFinite(at) && now-at>=Number(hours)*3600000;
     }
     function sbPrune(now=Date.now()) {
         const b=sbState();let removed=0;
@@ -1184,7 +1238,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
             if(sbView?.key===key||sbJobs.has(key))continue;
             if(bookProgress.prune(state,now)||(!state?.draft&&!b.records[key])){delete b.progress[key];removed++;}
         }
-        if(removed){save();cdRefreshSettings();}
+        if(removed){save();cdRefreshSettings();sbLibraryRender();}
         return removed;
     }
     function sbDismissNotice() {
@@ -1219,7 +1273,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         const old=sbView; sbView=null;
         if(old.el.open)old.el.close(); old.el.remove();
         if(old.focus?.isConnected)old.focus.focus();
-        sbPrune();
+        sbPrune();sbLibraryRender();
     }
     function sbButton(label,action,cls='sb-btn') {
         const b=mk('button',cls,label); b.type='button'; b.addEventListener('click',action); return b;
@@ -1265,7 +1319,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
     }
     function sbRender() {
         cdRefreshSettings();const v=sbView;if(!v)return;
-        const b=sbState(),r=b.records[v.key],job=sbJobs.get(v.key),draft=b.progress[v.key]?.draft;
+        const b=sbState(),r=b.records[v.key],job=v.archive?null:sbJobs.get(v.key),draft=b.progress[v.key]?.draft;
         const toc=v.el.querySelector('.sb-header button');if(toc)toc.disabled=!r||b.layout==='classic';
         const msgs=v.messages, n=msgs?.length;
         if(v.statMsgs!==msgs){v.statMsgs=msgs;v.hidden=msgs?.filter(m=>m.hidden).length||0;v.signature=msgs?sbSignature(msgs):null;}
@@ -1275,7 +1329,8 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         v.body.replaceChildren();v.footer.replaceChildren();v.status.replaceChildren();
         const reader=mk('div','sb-reader');v.body.append(reader);v.reader=reader;
         const actions=mk('div','sb-actions');v.footer.append(actions);
-        if(job) {
+        if(v.archive)sbText(v.status,'span','','Библиотека · сохранённая книга'+(r?.sampled?' · по выборке':'')+(r?.source!==2?' · требует проверки при обновлении':''));
+        else if(job) {
             sbText(v.status,'span','',job.label);
             const bar=mk('progress','sb-progress');bar.max=Math.max(1,job.total);bar.value=job.done;v.status.append(bar);
             actions.append(sbButton('Пауза / остановить',()=>{job.cancel=true;job.controller.abort();job.label='Остановка · готовые части сохраняются…';sbRender();}));
@@ -1284,7 +1339,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         else if(v.sourceError) sbText(v.status,'span','',v.sourceError+(r?' · Старая книга доступна.':''));
         else if(r) sbText(v.status,'span','',(changed?'Нужно обновить · '+r.n+' → '+(n??'?')+' сообщ.':'Пересказ: '+r.n+' сообщ.'+(hidden?' · '+hidden+' скрытых':''))+(r.sampled?' · по выборке':''));
         else sbText(v.status,'span','',n==null?'Проверяем историю…':n+' сообщ.'+(hidden?' · '+hidden+' скрытых':''));
-        const ready=!job&&msgs?.length&&!v.loading&&!v.sourceError;
+        const ready=!v.archive&&!job&&msgs?.length&&!v.loading&&!v.sourceError;
         let preview;
         if(ready){preview=sbPlan(v,msgs);const p=preview;sbText(v.status,'span','sb-muted',p.error||`${engine.modes[p.mode].name} · ~${p.total.toLocaleString('ru-RU')} токенов истории · осталось ${p.steps} запрос(ов) без повторов${p.sampled?' · выборка':''}${p.seed?' · используется сохранённый пересказ':''}${p.over?' · выше лимита этапов!':''}`);if(draft)sbText(v.status,'span','sb-muted',p.seed?'Доступно продолжение с контрольной точки.':'Незавершённая обработка: подходящей контрольной точки нет, нужен новый анализ.');}
         if(!job&&v.sourceError)actions.append(sbButton('Повторить чтение',()=>sbLoadView(v,sbCurrent())));
@@ -1315,9 +1370,10 @@ return `<div class="inline-drawer" id="chat_digest_settings">
             prev.disabled=v.page===0;next.disabled=v.page===5;prev.setAttribute('aria-label','Предыдущая страница');next.setAttribute('aria-label','Следующая страница');
             nav.append(prev,mk('span','sb-muted',v.page===0?'Обложка':spread?((v.page%2?v.page:v.page-1)+'–'+(v.page%2?v.page+1:v.page))+' / 5':v.page+' / 5'),next);
         }
-        if(!job){actions.append(sbButton(r.pinned?'Открепить':'Закрепить',()=>{r.pinned=!r.pinned;save();sbRender();}));}
+        if(!job){actions.append(sbButton(r.pinned?'Открепить':'Закрепить',()=>{r.pinned=!r.pinned;save();sbRender();sbLibraryRender();}));}
         if(ready){const go=sbButton(draft&&preview?.seed?'Продолжить':changed?'Обновить':'Пересоздать',()=>sbGenerate(v,!(changed||draft)),'sb-btn sb-refresh');go.disabled=!!(preview?.error||preview?.over);actions.append(go);if(draft)actions.append(sbButton('Сбросить прогресс',()=>sbForgetDraft(v.key)));if(preview?.seed)actions.append(sbButton('С нуля',()=>{if(confirm('Начать анализ заново? Готовая книга останется до успешного завершения.'))sbGenerate(v,true);}));}
-        actions.append(sbButton('Вернуться в историю',sbClose,'sb-btn sb-primary'));
+        if(v.archive&&sbCurrent()?.key===v.key&&S().enabled&&b.enabled)actions.append(sbButton('Открыть в текущем чате',()=>{sbClose();sbLibraryClose();sbOpen();}));
+        actions.append(sbButton(v.archive?'К библиотеке':'Вернуться в историю',sbClose,'sb-btn sb-primary'));
     }
     function sbTurn(delta) {
         const v=sbView;if(!v)return;
@@ -1334,7 +1390,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
     }
     async function sbGenerate(v,force=false) {
         const current=sbCurrent(),b=sbState(),s=S();
-        if(!current||current.key!==v.key||sbJobs.has(v.key))return;
+        if(v.archive||!current||current.key!==v.key||sbJobs.has(v.key))return;
         const profile=s.bookProfileId||s.profileId;
         if(!profile){v.error='Выберите профиль подключения для книг в Chat Digest.';sbRender();return;}
         const old=b.records[v.key],job={done:0,total:1,label:'Чтение полного файла чата…',cancel:false,controller:new AbortController()};
@@ -1376,7 +1432,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
             if(job.cancel)throw Error('Пересказ остановлен.');
             const r=sbNormalize(result),prefixHash=hashes.get(p.text.length);
             if(old?.source===2)Object.assign(r,{title:old.title,subtitle:old.subtitle,theme:old.theme,symbol:old.symbol});
-            Object.assign(r,{source:2,n:msgs.length,hidden:msgs.filter(m=>m.hidden).length,signature:sbSignature(msgs),prefixHash,at:Date.now(),page:old?.source===2?old.page||0:0,mode:p.mode,sampled:p.sampled,pinned:!!old?.pinned});
+            Object.assign(r,{source:2,n:msgs.length,hidden:msgs.filter(m=>m.hidden).length,signature:sbSignature(msgs),prefixHash,at:Date.now(),page:old?.source===2?old.page||0:0,mode:p.mode,sampled:p.sampled,pinned:!!old?.pinned,readAt:old?.readAt||Date.now()});
             if(!p.sampled){
                 if(p.direct)state=bookProgress.addPoint(state,p.text,p.text.length,bookProgress.bookLedger(r),'book',prefixHash);
                 b.progress[v.key]={...state,draft:false,at:Date.now()};
@@ -1384,12 +1440,15 @@ return `<div class="inline-drawer" id="chat_digest_settings">
             b.records[v.key]=r;v.page=r.page;if(sbView?.key===v.key)sbView.page=r.page;
             job.label='Сохранение готовой книги…';repaint();await sbPersist();
         } catch(e) {v.error=job.cancel?'Пересказ остановлен. Готовые части сохранены в настройках, если запись успела завершиться.':sbStr(e?.message||String(e),300);if(sbView?.key===v.key)sbView.error=v.error;console.warn('[Chat Digest Storybook]',e);}
-        finally {sbJobs.delete(v.key);sbPrune();repaint();}
+        finally {sbJobs.delete(v.key);sbPrune();repaint();sbLibraryRender();}
     }
-    function sbOpen() {
-        if(!S().enabled||!sbState().enabled)return;
-        const c=sbCurrent();if(!c){toastr.info('Storybook: откройте личный чат персонажа.');return;}
-        if(sbView?.key===c.key)return;sbClose();sbDismissNotice();sbPrune();
+    function sbOpen(archiveKey=null) {
+        const b=sbState(),archive=typeof archiveKey==='string';
+        if(!archive&&(!S().enabled||!b.enabled))return;
+        const c=archive?{key:archiveKey}:sbCurrent();if(!c){toastr.info('Storybook: откройте личный чат персонажа.');return;}
+        if(archive&&!b.records[c.key]){toastr.info('Книга больше не доступна.');sbLibraryRender();return;}
+        if(sbView?.key===c.key&&sbView.archive===archive)return;sbClose();sbDismissNotice();
+        if(b.records[c.key]){b.records[c.key].readAt=Date.now();save();}
         const el=mk('dialog','sb-dialog');el.setAttribute('aria-label','Ранее в этой истории');
         const header=mk('header','sb-header'), label=mk('div','sb-brand','Chat Digest · Storybook');
         label.prepend(sbIcon('book'));const toc=sbButton('Оглавление',()=>{if(sbView&&sbState().records[sbView.key]){sbView.contents=!sbView.contents;sbRender();}});
@@ -1397,20 +1456,109 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         const body=mk('main','sb-body'), status=mk('div','sb-status'), footer=mk('footer','sb-footer');
         status.setAttribute('role','status');status.setAttribute('aria-live','polite');el.append(header,body,status,footer);
         const focus=document.activeElement;document.body.append(el);
-        sbView={key:c.key,el,body,status,footer,page:sbState().records[c.key]?.page||0,contents:false,error:'',focus};
+        sbView={key:c.key,el,body,status,footer,page:sbState().records[c.key]?.page||0,contents:false,error:'',focus,archive};sbPrune();
         el.addEventListener('cancel',e=>{e.preventDefault();sbClose();});
         el.addEventListener('click',e=>{if(e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)sbClose();}});
         let touch=null;
         body.addEventListener('touchstart',e=>{const t=e.changedTouches[0];touch={x:t.clientX,y:t.clientY};},{passive:true});
         body.addEventListener('touchend',e=>{if(!touch||!sbView||sbView.contents||sbState().layout==='classic')return;const t=e.changedTouches[0],dx=t.clientX-touch.x,dy=t.clientY-touch.y;touch=null;if(Math.abs(dx)>65&&Math.abs(dx)>Math.abs(dy)*1.5)sbTurn(dx<0?1:-1);},{passive:true});
         el.addEventListener('keydown',e=>{if(sbState().layout==='classic'||sbView?.contents)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();sbTurn(e.key==='ArrowRight'?1:-1);}});
-        el.showModal();sbLoadView(sbView,c);close.focus();
+        el.showModal();if(archive)sbRender();else sbLoadView(sbView,c);close.focus();
     }
+
+    function sbLibraryClose(){
+        if(!sbLibrary)return;const old=sbLibrary;sbLibrary=null;
+        if(old.el.open)old.el.close();old.el.remove();if(old.focus?.isConnected)old.focus.focus();
+    }
+    function sbLibraryButton(text,action,cls='sbl-btn',title=''){
+        const button=mk('button',cls,text);button.type='button';button.addEventListener('click',action);
+        if(title){button.title=title;button.setAttribute('aria-label',title);}return button;
+    }
+    function sbLibraryDownload(){
+        const data=libraryTools.pack(sbState().records);
+        if(!Object.keys(data.books).length)return toastr.info('Нет готовых книг для экспорта.');
+        const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+        if(blob.size>libraryTools.MAX_FILE||Object.keys(data.books).length>libraryTools.MAX_BOOKS)return toastr.warning('Библиотека превышает предел одного резервного файла.');
+        const a=mk('a','');a.href=URL.createObjectURL(blob);a.download='storybook-'+new Date().toISOString().slice(0,10)+'.json';
+        document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
+        toastr.success('Книги экспортированы. Файл содержит текст пересказов.');
+    }
+    function sbLibraryImport(){
+        const input=mk('input','');input.type='file';input.accept='.json,application/json';
+        input.addEventListener('change',async()=>{
+            const f=input.files?.[0];if(!f)return;
+            try{
+                if(f.size>libraryTools.MAX_FILE)throw Error('Файл больше 20 МБ.');
+                const parsed=libraryTools.unpack(JSON.parse(await f.text()),r=>sbNormalize(JSON.stringify(r)));
+                if(!parsed.books.length)throw Error('В файле нет корректных книг.');
+                const b=sbState(),result=libraryTools.merge(b.records,parsed,key=>sbJobs.has(key)||!!b.progress[key]?.draft||sbView?.key===key);
+                save();cdRefreshSettings();sbLibraryRender();toastr.info('Книги: добавлено '+result.added+', пропущено '+result.skipped+', некорректных '+result.invalid+'.');
+            }catch(e){toastr.error(String(e.message||e));}
+        });input.click();
+    }
+    function sbLibraryRender(){
+        const v=sbLibrary;if(!v||!v.el.isConnected)return;
+        const b=sbState(),rows=libraryTools.rows(b.records,av=>charByAvatar(av)?.name,b.progress);
+        const chars=[...new Map(rows.map(x=>[x.avatar,x.character])).entries()].sort((a,b)=>a[1].localeCompare(b[1],'ru'));
+        const selected=v.avatar.value,opts=JSON.stringify(chars);
+        if(v.charOptions!==opts){v.charOptions=opts;v.avatar.replaceChildren(new Option('Все персонажи',''));for(const [av,name] of chars)v.avatar.add(new Option(name,av));v.avatar.value=chars.some(([av])=>av===selected)?selected:'';}
+        const data=libraryTools.select(rows,{query:v.search.value,filter:v.filter.value,avatar:v.avatar.value,sort:v.sort.value,page:v.page});
+        v.page=data.page;v.count.textContent=rows.length+' книг · '+rows.filter(x=>x.r.pinned).length+' избранных';v.grid.replaceChildren();
+        for(const x of data.items){
+            const r=x.r,card=mk('article','sbl-card'),cover=sbLibraryButton('',()=>sbOpen(x.key),'sbl-cover','Читать: '+r.title);
+            if(b.coverColors){const [bg,fg]=SB_PALETTES[r.theme]||SB_PALETTES.modern;cover.style.setProperty('--sbl-cover',bg);cover.style.setProperty('--sbl-ink',fg);}
+            const frame=mk('span','sbl-frame'),mark=mk('span','sbl-imprint','S T O R Y B O O K'),emblem=mk('span','sbl-emblem');emblem.append(sbIcon(r.symbol));
+            frame.append(mark,emblem,mk('span','sbl-title',r.title),mk('span','sbl-subtitle',r.subtitle||'История ещё не окончена'));cover.append(frame);
+            const meta=mk('div','sbl-meta'),char=mk('b','',x.character);char.title=x.character;meta.append(char,mk('small','',r.n+' сообщ.'+(x.draft?' · черновик':'')));
+            const actions=mk('div','sbl-actions');
+            const pin=sbLibraryButton(r.pinned?'♥':'♡',()=>{r.pinned=!r.pinned;save();cdRefreshSettings();sbLibraryRender();},'sbl-btn sbl-icon',r.pinned?'Убрать из избранного: '+r.title:'В избранное: '+r.title);pin.setAttribute('aria-pressed',String(!!r.pinned));
+            const del=sbLibraryButton('',()=>{
+                if(sbJobs.has(x.key)||sbView?.key===x.key)return toastr.warning('Сначала завершите чтение или генерацию.');
+                if(!confirm('Удалить книгу «'+r.title+'» и её контрольные точки? Сам чат останется.'))return;
+                delete b.records[x.key];delete b.progress[x.key];save();cdRefreshSettings();sbLibraryRender();
+            },'sbl-btn sbl-icon','Удалить книгу: '+r.title);
+            const bin=mk('i','fa-solid fa-trash-can');bin.setAttribute('aria-hidden','true');del.append(bin);del.disabled=sbJobs.has(x.key)||sbView?.key===x.key;
+            actions.append(pin,del);card.append(cover,meta,actions);v.grid.append(card);
+        }
+        if(!data.items.length){
+            const empty=mk('div','sbl-empty');empty.append(sbIcon('book'),mk('b','',rows.length?'Ничего не найдено':'Полка пока пуста'),mk('small','',rows.length?'Измени поиск или фильтры.':'Создай книгу в личном чате — она появится здесь.'));
+            if(!rows.length&&sbCurrent()&&S().enabled&&b.enabled)empty.append(sbLibraryButton('Создать книгу текущего чата',()=>{sbLibraryClose();sbOpen();},'sbl-btn sbl-primary'));
+            v.grid.append(empty);
+        }
+        v.pageLabel.textContent=data.total?(data.page+1)+' / '+data.pages+' · '+data.total:'0 книг';
+        v.prev.disabled=data.page===0;v.next.disabled=data.page>=data.pages-1;v.export.disabled=!rows.length;
+    }
+    function sbLibraryOpen(){
+        if(sbLibrary?.el.open){sbLibraryRender();return;}
+        sbClose();sbDismissNotice();sbPrune();
+        const el=mk('dialog','sbl-dialog');el.setAttribute('aria-label','Моя библиотека Storybook');
+        const header=mk('header','sbl-header'),brand=mk('div','sbl-brand'),heading=mk('div','');
+        brand.append(sbIcon('book'));heading.append(mk('h2','','Моя библиотека'),mk('small','sbl-count',''));brand.append(heading);header.append(brand);
+        const close=sbLibraryButton('×',sbLibraryClose,'sbl-btn sbl-icon','Закрыть библиотеку');header.append(close);
+        const controls=mk('div','sbl-controls'),search=mk('input','text_pole');search.type='search';search.placeholder='Название, персонаж, герой…';search.setAttribute('aria-label','Поиск книг');
+        const filters=mk('div','sbl-filters'),makeSelect=(items,label)=>{const s=mk('select','text_pole');s.setAttribute('aria-label',label);for(const [id,title] of items)s.add(new Option(title,id));return s;};
+        const filter=makeSelect([['all','Все книги'],['pinned','♥ Избранные'],['temporary','Временные']],'Фильтр книг');
+        const avatar=makeSelect([['','Все персонажи']],'Персонаж'),sort=makeSelect([['recent','Недавно читали'],['newest','Новые'],['largest','Длинные'],['title','По названию'],['character','По персонажу']],'Сортировка книг');
+        filters.append(filter,avatar,sort);controls.append(search,filters);
+        const grid=mk('main','sbl-grid'),footer=mk('footer','sbl-footer'),pages=mk('div','sbl-pages'),pageLabel=mk('span','','');
+        const prev=sbLibraryButton('‹',()=>{if(sbLibrary){sbLibrary.page--;sbLibraryRender();sbLibrary.grid.scrollTop=0;}},'sbl-btn sbl-icon','Предыдущая полка');
+        const next=sbLibraryButton('›',()=>{if(sbLibrary){sbLibrary.page++;sbLibraryRender();sbLibrary.grid.scrollTop=0;}},'sbl-btn sbl-icon','Следующая полка');pages.append(prev,pageLabel,next);
+        const transfer=mk('div','sbl-transfer'),exp=sbLibraryButton('Экспорт',sbLibraryDownload,'sbl-btn','Экспорт готовых книг в JSON'),imp=sbLibraryButton('Импорт',sbLibraryImport,'sbl-btn','Импорт книг из JSON без перезаписи');
+        transfer.append(exp,imp);footer.append(pages,transfer);
+        el.append(header,controls,grid,footer);const focus=document.activeElement;document.body.append(el);
+        sbLibrary={el,focus,grid,search,filter,avatar,sort,page:0,count:heading.querySelector('small'),prev,next,pageLabel,export:exp};
+        const change=()=>{if(sbLibrary){sbLibrary.page=0;sbLibraryRender();grid.scrollTop=0;}};
+        search.addEventListener('input',change);for(const s of [filter,avatar,sort])s.addEventListener('change',change);
+        el.addEventListener('cancel',e=>{e.preventDefault();sbLibraryClose();});
+        el.addEventListener('click',e=>{if(e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)sbLibraryClose();}});
+        sbLibraryRender();el.showModal();close.focus();
+    }
+
     function sbVisit() {
         const c=sbCurrent(),b=sbState(),key=c?.key||null;
         if(key===sbActive)return;
         if(sbActive){b.visits[sbActive]=Date.now();save();}
-        sbActive=key;sbClose();sbDismissNotice();sbPrune();cdRefreshSettings();
+        sbActive=key;if(!sbView?.archive)sbClose();sbDismissNotice();sbPrune();cdRefreshSettings();
         if(!key||!S().enabled||!b.enabled)return;
         const msgs=sbMessages(), last=b.visits[key]||Date.parse(msgs[msgs.length-1]?.date||'');
         b.visits[key]=Date.now();save();
@@ -1433,7 +1581,12 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         ].join('\n'));style.id='cd_storybook_css';document.head.append(style);
         const b=sbState();
         sbPrune();setInterval(()=>{if(!document.hidden)sbPrune();},60000);
-        const addMenu=()=>{const menu=document.querySelector('#extensionsMenu');if(!menu||menu.querySelector('#cd_storybook_menu'))return;const item=mk('div','list-group-item flex-container flexGap5 interactable');item.id='cd_storybook_menu';item.tabIndex=0;item.setAttribute('role','button');item.append(sbIcon('book'),mk('span','','Ранее в этой истории…'));item.querySelector('svg').style.cssText='width:18px;height:18px';item.onclick=()=>sbOpen();item.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();sbOpen();}};menu.append(item);};
+        const addMenu=()=>{const menu=document.querySelector('#extensionsMenu');if(!menu)return;
+            for(const [id,label,action] of [['cd_storybook_menu','Ранее в этой истории…',()=>sbOpen()],['cd_library_menu','Storybook · Библиотека',sbLibraryOpen]]){
+                if(menu.querySelector('#'+id))continue;
+                const item=mk('div','list-group-item flex-container flexGap5 interactable');item.id=id;item.tabIndex=0;item.setAttribute('role','button');item.append(sbIcon('book'),mk('span','',label));item.querySelector('svg').style.cssText='width:18px;height:18px';item.onclick=action;item.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();action();}};menu.append(item);
+            }
+        };
         addMenu();new MutationObserver(addMenu).observe(document.body,{childList:true,subtree:true});
         const c=ctx();c.eventSource?.on(c.event_types?.CHAT_CHANGED||'chat_changed',sbVisit);
         window.addEventListener('pagehide',()=>{if(sbActive){b.visits[sbActive]=Date.now();save();}});
@@ -1451,7 +1604,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         $('head').append(`<style id="cd_css">${CSS}</style>`);
         renderSettings();
         try { sbInit(); } catch(e) { console.error('[Chat Digest Storybook] init',e); }
-        const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov,.sb-dialog,.sb-notice,.cds-dialog,#cd_storybook_menu');
+        const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov,.sb-dialog,.sb-notice,.cds-dialog,.sbl-dialog,#cd_storybook_menu,#cd_library_menu');
         new MutationObserver((muts) => { if (!muts.every(m => ours(m.target))) schedule(); }).observe(document.body, { childList: true, subtree: true });
         schedule();
     });
