@@ -121,3 +121,44 @@ test('invalid file and malformed records are rejected',()=>{
 test('library reader is isolated from chat generation and shelf is accessible',()=>{
  assert.ok(source.includes('if(v.archive||!current'));assert.ok(source.includes('if(archive)sbRender();else sbLoadView(sbView,c)'));assert.ok(source.includes('id="cds_library"'));assert.ok(source.includes('cd_library_menu'));
 });
+
+
+const contentBody=source.split('// CD_CONTENT_START')[1].split('// CD_CONTENT_END')[0];
+const C=vm.runInNewContext(contentBody+'\ncreateBookContent();');
+const pal={modern:true,romance:true},icons={book:true,person:true,star:true};
+const richInput=()=>({title:'Книга',prologue:'Начало',events:[{title:'Глава',text:'Событие'}],cast:[{name:'А',icon:'person',text:'Герой'}],relations:[{who:'А и Б',before:'Враги',turn:'Помощь',now:'Доверие'}],details:[{type:'gift',title:'Кольцо',text:'Подарок'}],threads:['Вопрос'],last:'Финал',scene:{place:'Дом',participants:['А','Б'],hook:'Ответ ещё не дан'}});
+test('new fields normalized; legacy books remain readable',()=>{
+ const j=richInput();j.details.push({type:'unknown',title:'Факт',text:'Деталь'},null);j.relations.push(null,{who:'Без данных'});j.scene.participants.push(42,'');
+ const r=C.normalize(j,pal,icons);
+ assert.equal(r.contentVersion,2);assert.equal(r.relations.length,1);assert.equal(r.details.length,2);assert.equal(r.details[1].type,'fact');assert.equal(r.scene.participants.length,2);
+ assert.throws(()=>C.normalize({title:'Нет финала',prologue:'Начало'},pal,icons),/неполный/);
+ const legacy=C.normalize({title:'Старая',prologue:'Начало',last:'Конец'},pal,icons);
+ assert.equal(legacy.contentVersion,undefined);assert.equal(C.sections(legacy).length,6);
+ assert.equal(C.normalize(legacy,pal,icons,true).contentVersion,2);
+});
+test('all pages reachable in both directions; stable old bookmarks',()=>{
+ for(const r of [C.normalize(richInput(),pal,icons),{title:'old'}]){
+  assert.equal(C.page(r,5),5);
+  for(const wide of [false,true]){
+   let id=0,visited=[];
+   for(let i=0;i<10;i++){const n=C.navigation(r,id,wide);visited.push(...n.visible);if(n.next===null)break;id=n.next;}
+   assert.equal(visited.join(','),C.sections(r).join(','));
+   let backwards=[];for(let i=0;i<10;i++){const n=C.navigation(r,id,wide);backwards.unshift(...n.visible);if(n.prev===null)break;id=n.prev;}
+   assert.equal(backwards.join(','),C.sections(r).join(','));
+  }
+ }
+});
+test('rich book retains details, bookmark and relationships in backups and ledger',()=>{
+ const r={...C.normalize(richInput(),pal,icons),page:7,pinned:true,n:140,at:1};
+ const restored=L.unpack(JSON.parse(JSON.stringify(L.pack({'a|b':r},1000))),x=>C.normalize(x,pal,icons),2000).books[0][1];
+ assert.equal(restored.page,7);assert.equal(restored.details[0].title,'Кольцо');assert.equal(restored.relations[0].now,'Доверие');assert.equal(restored.scene.hook,'Ответ ещё не дан');assert.equal(restored.pinned,true);
+ assert.equal(L.select(L.rows({'a|b':r},()=> 'Герой'),{query:'кольцо'}).total,1);
+ assert.equal(JSON.parse(P.bookLedger(r)).relations[0].now,'Доверие');
+});
+test('expanded schema respects small context and direct generation',()=>{
+ assert.equal(E.plan(msg(140,90),E.config({})).steps,1);
+ for(const mode of ['express','balanced','literary','archive']){
+  const p=E.plan(msg(40,100),E.config({bookMode:mode,bookContext:4096}));
+  assert.ok(p.budget>=1200);assert.ok(p.chunks.every(c=>E.tokens(c)<=p.budget));assert.ok(p.out<=901);
+ }
+});
