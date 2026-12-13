@@ -1,4 +1,4 @@
-// Chat Digest v1.2: AI-описания чатов (Начало / Сейчас), кэш, устаревание, правка, поиск, экспорт/импорт.
+// Chat Digest 2.0 — compact chat digests and Storybook.
 (() => {
     const MODULE = 'chat_digest';
     const DEFAULTS = {
@@ -33,6 +33,38 @@
         const m = fn.match(/(\d{4})-(\d\d)-(\d\d)@(\d\d)h(\d\d)m(\d\d)/);
         return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}` : '';
     };
+    // CD_STABILITY_START
+    function createStabilityTools(){
+    const clamp=(n,min,max,fallback)=>n==null||n===''||!Number.isFinite(Number(n))?fallback:Math.max(min,Math.min(max,Math.floor(Number(n))));
+    function sample(msgs,n){
+        const len=msgs.length,limit=clamp(n,2,40,12),g={start:[],mid:[],end:[]};
+        if(!len)return g;
+        const chosen=new Set([0,len-1]);
+        if(limit>=4&&len>2)chosen.add(1);
+        if(limit>=5&&len>3)chosen.add(Math.floor(len/2));
+        if(limit>=8&&len>4)chosen.add(Math.floor(len/3));
+        const count=Math.min(len,limit),tail=Math.ceil(count*.6);
+        for(let i=0;i<tail&&chosen.size<count;i++)chosen.add(len-1-i);
+        for(let i=0;i<count&&chosen.size<count;i++)chosen.add(Math.round(i*(len-1)/Math.max(1,count-1)));
+        for(let i=0;i<len&&chosen.size<count;i++)chosen.add(i);
+        for(const i of [...chosen].sort((a,b)=>a-b))(i===len-1&&len>1?g.end:i<2?g.start:i<Math.floor(len*2/3)?g.mid:g.end).push(msgs[i]);
+        return g;
+    }
+    function chooseHistory(disk,live){
+        if(!live.length)return disk;
+        if(!disk.length)return live;
+        if(live.length<disk.length)return disk;
+        const same=(a,b)=>a?.name===b?.name&&a?.text===b?.text;
+        const anchored=(a,b)=>same(a,b)||!!(a?.date&&b?.date&&a.date===b.date&&a.name===b.name);
+        return disk.every((m,i)=>anchored(m,live[i]))?live:disk;
+    }
+    function state(has,queued,failed){return queued?'queue':failed?'err':has?'done':'err';}
+    function keepKey(key,limit=1024){return typeof key==='string'&&key.length<=limit&&key.indexOf('|')>0&&key.indexOf('|')===key.lastIndexOf('|')&&key.indexOf('|')<key.length-1&&!/[\x00-\x1f\x7f]/.test(key);}
+    function boundedSet(map,key,value,limit=2000){map.delete(key);map.set(key,value);while(map.size>limit)map.delete(map.keys().next().value);}
+    return {clamp,sample,chooseHistory,state,keepKey,boundedSet};
+}
+    // CD_STABILITY_END
+    const stability=createStabilityTools();
     const live = new Map(); // key -> актуальное число сообщений в чате (из списка Таверны)
 
     function S() {
@@ -40,14 +72,16 @@
         const s = (extensionSettings[MODULE] ??= {});
         for (const k in DEFAULTS) if (!(k in s)) s[k] = structuredClone(DEFAULTS[k]);
         if (s.ver !== 3) {
-            s.prompt = DEFAULTS.prompt; s.samples = 12; s.charsPerMsg = 350; s.maxTokens = 300;
+            // Do not overwrite an existing custom prompt or numeric settings on upgrade.
             s.digests ??= {}; s.meta ??= {}; s.ver = 3; save();
         }
+        for(const k of ['digests','meta'])if(!s[k]||typeof s[k]!=='object'||Array.isArray(s[k]))s[k]={};
         return s;
     }
 
     function curChar() {
         const c = ctx();
+        if(c.groupId!=null&&c.groupId!==''&&c.groupId!==false)return null;
         const ch = c.characters?.[c.characterId];
         return ch ? { name: ch.name, avatar: ch.avatar } : null;
     }
@@ -240,7 +274,16 @@
         }return result;
     }
     const linesFor=msgs=>msgs.map((m,i)=>'['+(i+1)+'] '+m.name+': '+m.text+'\n');
-    function bookLedger(r){return JSON.stringify({prologue:r.prologue,events:r.events,cast:r.cast,relations:r.relations,details:r.details,threads:r.threads,last:r.last,scene:r.scene});}
+    function bookLedger(r){
+        const full={last:r.last,scene:r.scene,prologue:r.prologue,events:r.events,cast:r.cast,relations:r.relations,details:r.details,threads:r.threads};
+        const raw=JSON.stringify(full);if(raw.length<=MAX_LEDGER)return raw;
+        const compact={last:String(r.last||'').slice(0,3000),scene:r.scene,prologue:String(r.prologue||'').slice(0,2400),events:[],cast:[],relations:[],details:[],threads:[]};
+        for(const key of ['events','relations','details','cast','threads']){
+            const entries=Array.isArray(r[key])?r[key]:[];
+            for(const item of entries){compact[key].push(item);if(JSON.stringify(compact).length>MAX_LEDGER){compact[key].pop();break;}}
+        }
+        return JSON.stringify(compact);
+    }
     function validPoints(state,mode,text){
         if(state?.v!==VERSION||state.mode!==mode||!Array.isArray(state.points))return [];
         const points=state.points.filter(p=>p&&Number.isSafeInteger(p.offset)&&p.offset>0&&p.offset<=text.length&&typeof p.hash==='string'&&typeof p.ledger==='string'&&p.ledger.length>0&&p.ledger.length<=MAX_LEDGER);
@@ -298,58 +341,44 @@
     let digestActivity='';
 
     // ---------- чтение чата и генерация ----------
-    async function fetchChat(char, fileName) {
+    async function fetchChat(char, fileName, signal) {
         const r = await fetch('/api/chats/get', {
             method: 'POST',
             headers: ctx().getRequestHeaders(),
-            body: JSON.stringify({ ch_name: char.name, file_name: fileName, avatar_url: char.avatar }),
+            body: JSON.stringify({ ch_name: char.name, file_name: fileName, avatar_url: char.avatar }),signal,
         });
         if (!r.ok) throw new Error('chat fetch ' + r.status);
         const data = await r.json();
         if (!Array.isArray(data)) throw new Error('bad chat data');
-        const msgs = data.filter(m => m && m.mes && !m.is_system);
+        const msgs = sbMessages(data);
         msgs.total = Math.max(0, data.length - 1); // первая строка файла служебная
         return msgs;
     }
 
-    function sample(msgs, n) {
-        const L = msgs.length;
-        const startN = 2, midN = 2;
-        const t = Math.floor(L * 2 / 3);
-        let idx;
-        if (L <= n) {
-            idx = msgs.map((_, i) => i);
-        } else {
-            const set = new Set();
-            for (let i = 0; i < startN; i++) set.add(i);
-            for (let i = 1; i <= midN; i++) set.add(Math.round(startN + i * (t - startN) / (midN + 1)));
-            const endN = Math.max(3, n - startN - midN);
-            for (let i = 0; i < endN; i++) set.add(Math.round(t + i * (L - 1 - t) / (endN - 1)));
-            idx = [...set].sort((x, y) => x - y);
-        }
-        const g = { start: [], mid: [], end: [] };
-        for (const i of idx) (i < startN ? g.start : i < t ? g.mid : g.end).push(msgs[i]);
-        return g;
-    }
+    function sample(msgs,n){return stability.sample(msgs,n);}
 
     async function generate(job) {
         const s = S();
         const key = keyOf(job.avatar, job.fileName);
-        const msgs = await fetchChat(job, job.fileName);
-        if (!msgs.length) { s.digests[key] = '(пустой чат)'; s.meta[key] = { n: msgs.total, at: Date.now() }; save(); return; }
+        if(!s.enabled)throw Error('Chat Digest выключен.');
+        const revision=s.meta[key],before=s.digests[key];
+        const stillCurrent=()=>revision===s.meta[key]&&before===s.digests[key]&&S().enabled&&!job.controller.signal.aborted;
+        const msgs=await fetchChat(job,job.fileName,job.controller.signal);if(!stillCurrent())return false;
+        if (!msgs.length) { s.digests[key] = '(пустой чат)'; s.meta[key] = { n: msgs.total, at: Date.now() }; save(); return true; }
         const g = sample(msgs, s.samples);
-        const fmt = (arr) => arr.map(m => `${m.name}: ${clean(m.mes).slice(0, s.charsPerMsg)}`).join('\n');
+        const fmt = arr=>arr.map(m=>m.name+': '+m.text.slice(0,stability.clamp(s.charsPerMsg,50,2000,350))).join('\n');
         const text = [
             g.start.length ? `[НАЧАЛО ЧАТА]\n${fmt(g.start)}` : '',
             g.mid.length ? `[СЕРЕДИНА]\n${fmt(g.mid)}` : '',
             g.end.length ? `[КОНЕЦ ЧАТА]\n${fmt(g.end)}` : '',
         ].filter(Boolean).join('\n\n');
-        const res = await aiRequest(s.profileId, [{role:'system',content:s.prompt},{role:'user',content:text}], s.maxTokens, {notify:label=>{digestActivity=label;tick();}});
+        const res = await aiRequest(s.profileId, [{role:'system',content:s.prompt},{role:'user',content:text}], stability.clamp(s.maxTokens,30,2000,300), {signal:job.controller.signal,notify:label=>{digestActivity=label;tick();}});
+        if(!stillCurrent())return false;
         const out = clean(res?.content).slice(0, 400);
         if (!out) throw new Error('empty response');
         s.digests[key] = out;
         s.meta[key] = { n: msgs.total, at: Date.now() };
-        save();
+        save();return true;
     }
 
     // ---------- очередь, прогресс, таймер ----------
@@ -357,25 +386,26 @@
     const failed = new Set();
     const failMsg = new Map();
     const pendingKeys = new Set();
-    let running = false, warned = false, done = 0, errs = 0, total = 0;
+    let running = false, warned = false, done = 0, errs = 0, total = 0, skipped=0, activeDigest=null;
+    let digestPaused=false;
     let startedAt = 0, endedAt = 0, ticker = null;
     const fmtT = (ms) => { const t = Math.floor(ms / 1000); return t < 60 ? `${t} с` : `${Math.floor(t / 60)} мин ${t % 60} с`; };
     const elapsed = () => startedAt ? fmtT((endedAt || Date.now()) - startedAt) : '';
     function status(txt) { cdLastStatus=txt||'';cdRefreshSettings(); }
     function progress(final) {
-        const fin = done + errs;
+        const fin = done + errs + skipped;
         const pct = final ? 100 : (total ? Math.round(fin / total * 100) : 0);
         cdDigestPercent=pct;cdRefreshSettings();
     }
     function tick() {
         progress();
-        status(`Готово: ${done}, ошибок: ${errs}, осталось: ${queue.length} · прошло: ${elapsed()}${digestActivity?' · '+digestActivity:''}`);
+        status(`Готово: ${done}, ошибок: ${errs}, пропущено: ${skipped}, осталось: ${queue.length} · прошло: ${elapsed()}${digestActivity?' · '+digestActivity:''}`);
     }
 
     function enqueue(job) {
         const s = S();
         const key = keyOf(job.avatar, job.fileName);
-        if ((s.digests[key] && !job.force) || failed.has(key) || pendingKeys.has(key)) return;
+        if (!s.enabled||digestPaused||(s.digests[key]&&!job.force)||failed.has(key)||pendingKeys.has(key))return;
         if (!s.profileId) {
             if (!warned) { warned = true; toastr.warning('Chat Digest: выберите профиль подключения в настройках расширения.'); }
             return;
@@ -385,36 +415,34 @@
         total++;
         progress();
         schedule();
-        run();
+        run().catch(e=>{console.warn('[Chat Digest] queue',e);toastr.error('Chat Digest: ошибка очереди.');});
     }
 
-    async function run() {
-        if (running) return;
-        running = true;
-        startedAt = Date.now(); endedAt = 0;
-        ticker = setInterval(tick, 1000);
-        while (queue.length) {
-            const job = queue.shift();
-            const key = keyOf(job.avatar, job.fileName);
-            try { await generate(job); done++; }
-            catch (e) { errs++; console.warn('[Chat Digest]', job.fileName, e); failed.add(key); failMsg.set(key, String(e?.message || e)); }
-            pendingKeys.delete(key);
-            applyAll();
-            renderList();
-            tick();
-            digestActivity=''; // пауза и RPM теперь применяются в едином планировщике
+    function stopDigests(){
+        digestPaused=true;
+        for(const j of queue)pendingKeys.delete(keyOf(j.avatar,j.fileName));
+        skipped+=queue.length;queue.length=0;
+        activeDigest?.controller.abort();
+        digestActivity=running?'Остановка':'';schedule();renderList();tick();
+    }
+    async function run(){
+        if(running)return;running=true;startedAt=Date.now();endedAt=0;ticker=setInterval(tick,1000);
+        try{
+            while(queue.length&&!digestPaused&&S().enabled){
+                const job=queue.shift(),key=keyOf(job.avatar,job.fileName);
+                activeDigest=job;job.controller=new AbortController();
+                try{if(await generate(job))done++;else skipped++;}
+                catch(e){if(job.controller.signal.aborted)skipped++;else{errs++;console.warn('[Chat Digest]',job.fileName,e);failed.add(key);stability.boundedSet(failMsg,key,String(e?.message||e),2000);while(failed.size>2000)failed.delete(failed.values().next().value);}}
+                finally{pendingKeys.delete(key);activeDigest=null;digestActivity='';}
+                schedule();renderList();tick();
+            }
+        }finally{
+            running=false;clearInterval(ticker);ticker=null;endedAt=Date.now();
+            if(queue.length){for(const j of queue)pendingKeys.delete(keyOf(j.avatar,j.fileName));skipped+=queue.length;queue.length=0;}
+            const msg='Готово: '+done+' · ошибок: '+errs+' · пропущено: '+skipped+' · '+elapsed();
+            status((digestPaused?'Очередь остановлена. ':'Очередь завершена. ')+msg);progress(true);
+            done=0;errs=0;skipped=0;total=0;startedAt=0;endedAt=0;schedule();renderList();cdRefreshSettings();
         }
-        running = false;
-        clearInterval(ticker); ticker = null; endedAt = Date.now();
-        applyAll();
-        if (done || errs) {
-            const msg = `Chat Digest: всё готово. Описаний: ${done}` + (errs ? `, ошибок: ${errs} (см. консоль F12)` : '') + `, заняло ${elapsed()}`;
-            errs ? toastr.warning(msg) : toastr.success(msg);
-            status(`Очередь пуста. Готово: ${done}, ошибок: ${errs} · заняло: ${elapsed()}`);
-            progress(true);
-            done = 0; errs = 0; total = 0;
-        }
-        startedAt = 0; endedAt = 0;
     }
 
     async function listChats(avatar) {
@@ -423,7 +451,8 @@
             headers: ctx().getRequestHeaders(),
             body: JSON.stringify({ avatar_url: avatar }),
         });
-        const j = await r.json();
+        if(!r.ok)throw Error('Список чатов: HTTP '+r.status);
+        const j=await r.json();
         const list = Array.isArray(j) ? j : Object.values(j || {});
         return list.map(c => ({
             fileName: String(c.file_name || '').replace(/\.jsonl$/, ''),
@@ -433,6 +462,7 @@
 
     async function generateAll(ch = curChar()) {
         if (!ch) return toastr.info('Откройте персонажа или окно «Сохранения» на книжной полке.');
+        digestPaused=false;
         const list = await listChats(ch.avatar);
         for (const c of list) enqueue({ ...ch, fileName: c.fileName });
         toastr.info(`Chat Digest: в очереди ${queue.length}`);
@@ -445,7 +475,7 @@
         if (!ch) return toastr.error('Персонаж не найден.');
         if (!s.profileId) return toastr.warning('Выберите профиль подключения.');
         if (ask && s.meta[key]?.manual && !confirm('Это описание правили вручную. Перезаписать?')) return;
-        failed.delete(key); failMsg.delete(key);
+        digestPaused=false;failed.delete(key);failMsg.delete(key);
         enqueue({ name: ch.name, avatar, fileName, force: true });
         renderList(); applyAll();
     }
@@ -462,7 +492,7 @@
         const s = S();
         const avatars = [...new Set(Object.keys(s.digests).map(k => parseKey(k).avatar))];
         for (const av of avatars) {
-            try { for (const c of await listChats(av)) if (Number.isFinite(c.count)) live.set(keyOf(av, c.fileName), c.count); }
+            try { for (const c of await listChats(av)) if (Number.isFinite(c.count)) stability.boundedSet(live,keyOf(av,c.fileName),c.count); }
             catch (e) { console.warn('[Chat Digest] check', av, e); }
         }
     }
@@ -545,7 +575,7 @@
         if (prev.dataset.digest === undefined) return;
         prev.classList.remove('cd-on');
         prev.textContent = prev.dataset.orig ?? '';
-        delete prev.dataset.digest;
+        delete prev.dataset.digest;delete prev.dataset.orig;
     }
 
     // Где показывать описания: родной список Таверны и окно «Сохранения» книжной полки
@@ -554,7 +584,8 @@
         const out = [];
         const cur = curChar();
         if (cur) {
-            document.querySelectorAll(s.itemSel).forEach(item => {
+            let items;try{items=document.querySelectorAll(s.itemSel);if(s.nameSel)document.querySelector(s.nameSel);if(s.previewSel)document.querySelector(s.previewSel);}catch(e){items=[];console.warn('[Chat Digest] Некорректный CSS-селектор',e);}
+            items.forEach(item => {
                 const info = itemInfo(item);
                 if (!info) return;
                 const host = item.parentElement;
@@ -631,21 +662,27 @@
             if (!c) return;
             const b = mk('button', 'jd-text-button cd-gen', '✦ Описания для всех сохранений');
             b.type = 'button';
-            b.addEventListener('click', () => { warned = false; failed.clear(); failMsg.clear(); generateAll({ name: c.name, avatar }); });
+            b.addEventListener('click', () => { warned = false; failed.clear(); failMsg.clear(); generateAll({name:c.name,avatar}).catch(e=>toastr.error(String(e.message||e))); });
             foot.append(b);
         });
     }
 
+    function cleanupDigestDOM(){
+        document.querySelectorAll('.cd-on').forEach(restore);
+        document.querySelectorAll('.cd-edit-btn,.cd-search,.cd-gen,.cd-btn[data-cd-create]').forEach(e=>e.remove());
+        document.querySelectorAll('[data-cd-row]').forEach(e=>{e.classList.remove('cd-hide','cd-has');delete e.dataset.cdRow;delete e.dataset.cdKey;});
+    }
     function applyAll() {
         const s = S();
-        if (!s.enabled) {cdRefreshSettings();return;}
+        if(!s.enabled){cleanupDigestDOM();cdRefreshSettings();return;}
         addDialogButtons();
         const hosts = new Map();
         for (const t of targets()) {
             const key = keyOf(t.ch.avatar, t.fileName);
-            if (Number.isFinite(t.count)) live.set(key, t.count);
-            t.row.dataset.cdRow = '1';
-            ensureEditBtn(t);
+            if (Number.isFinite(t.count)) stability.boundedSet(live,key,t.count);
+            const oldKey=t.row.dataset.cdKey;
+            if(oldKey&&oldKey!==key){restore(t.prev);t.row.querySelectorAll('.cd-edit-btn,.cd-btn[data-cd-create]').forEach(e=>e.remove());}
+            t.row.dataset.cdKey=key;t.row.dataset.cdRow = '1';ensureEditBtn(t);
             if (t.host) hosts.set(t.host, t.before);
             const d = s.digests[key];
             if (d) {
@@ -657,12 +694,12 @@
             if (pendingKeys.has(key)) { render(t.prev, '', true); continue; }
             restore(t.prev);
             const job = { ...t.ch, fileName: t.fileName };
-            if (s.auto) enqueue(job);
+            if (s.auto&&!digestPaused) enqueue(job);
             else if (t.native && !t.prev.querySelector('.cd-btn')) {
                 keepOrig(t.prev);
                 const b = mk('button', 'cd-btn', '✦ Создать описание');
-                b.type = 'button';
-                b.addEventListener('click', (e) => { e.stopPropagation(); b.remove(); warned = false; failed.delete(key); enqueue(job); });
+                b.type='button';b.dataset.cdCreate='1';
+                b.addEventListener('click',e=>{e.stopPropagation();b.remove();warned=false;digestPaused=false;failed.delete(key);failMsg.delete(key);enqueue({...job,force:true});});
                 t.prev.append(b);
             }
         }
@@ -698,29 +735,28 @@
             failed.delete(key); failMsg.delete(key); save(); close(); applyAll(); renderList();
         });
         ov.querySelector('.cd-regen').addEventListener('click', () => {
-            if (s.meta[key]) delete s.meta[key].manual;
-            close(); regen(avatar, fileName, false);
+            close();regen(avatar,fileName,true);
         });
         overlayHost().append(ov);
         ta.focus();
     }
 
     // ---------- список сделанного ----------
-    let listBox = null;
+    let listBox = null,listPage=0;
 
     function listRows() {
         const s = S();
         const keys = new Set([...Object.keys(s.digests), ...failed, ...pendingKeys]);
         return [...keys].map(key => ({
             key, ...parseKey(key),
-            st: s.digests[key] ? 'done' : pendingKeys.has(key) ? 'queue' : 'err',
+            st: stability.state(!!s.digests[key],pendingKeys.has(key),failed.has(key)),
             stale: staleBy(key),
             manual: !!s.meta[key]?.manual,
         })).sort((a, b) => a.avatar.localeCompare(b.avatar) || b.fileName.localeCompare(a.fileName));
     }
 
     function renderList() {
-        if (!listBox) return;
+        if(!listBox?.isConnected){listBox=null;return;}
         const s = S();
         const filter = listBox.querySelector('.cd-f').value;
         const words = listBox.querySelector('.cd-lq').value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -729,7 +765,7 @@
         rows.forEach(r => { cnt[r.st]++; if (r.stale) cnt.stale++; if (r.manual) cnt.manual++; });
         listBox.querySelector('.cd-cnt').textContent = `Готово: ${cnt.done} · в очереди: ${cnt.queue} · ошибок: ${cnt.err} · устарело: ${cnt.stale} · правленых: ${cnt.manual}`;
         const body = listBox.querySelector('.cd-body');
-        body.replaceChildren();
+        const scroll=body.scrollTop;body.replaceChildren();
         const keep = rows.filter(r => {
             if (filter === 'stale' ? !r.stale : filter === 'manual' ? !r.manual : (filter !== 'all' && r.st !== filter)) return false;
             if (!words.length) return true;
@@ -737,14 +773,15 @@
             const hay = `${ch ? ch.name : r.avatar} ${niceDate(r.fileName)} ${r.fileName} ${s.digests[r.key] || ''}`.toLowerCase();
             return words.every(w => hay.includes(w));
         });
-        for (const r of keep) {
+        const pageCount=Math.max(1,Math.ceil(keep.length/30));listPage=Math.min(listPage,pageCount-1);
+        for(const r of keep.slice(listPage*30,(listPage+1)*30)){
             const row = mk('div', 'cd-row');
             const mid = mk('div', 'cd-mid');
             const ch = charByAvatar(r.avatar);
             mid.append(mk('div', 'cd-rt', `${ch ? ch.name : r.avatar} · ${niceDate(r.fileName) || r.fileName}`));
-            if (r.st === 'done') { const g = mk('div', 'cd-rg'); fill(g, s.digests[r.key]); mid.append(g); }
-            else if (r.st === 'queue') mid.append(mk('div', 'cd-m', 'В очереди…'));
-            else mid.append(mk('div', 'cd-m', 'Ошибка: ' + (failMsg.get(r.key) || 'см. консоль (F12)')));
+            if(s.digests[r.key]){const g=mk('div','cd-rg');fill(g,s.digests[r.key]);mid.append(g);}
+            if(r.st==='queue')mid.append(mk('div','cd-m','В очереди…'));
+            else if(r.st==='err')mid.append(mk('div','cd-m','Ошибка: '+(failMsg.get(r.key)||'см. консоль (F12)')));
             if (r.stale) mid.append(mk('div', 'cd-stale', `⟳ устарело: в чате +${r.stale} сообщ.`));
             if (r.manual) mid.append(mk('div', 'cd-m', '✎ правлено вручную'));
             row.append(mk('span', 'cd-ic cd-' + r.st, r.st === 'done' ? '✓' : r.st === 'queue' ? '…' : '✕'), mid);
@@ -758,13 +795,15 @@
             }
             body.append(row);
         }
-        if (!body.children.length) body.append(mk('p', 'cd-m', 'Ничего не найдено.'));
+        if(!body.children.length)body.append(mk('p','cd-m','Ничего не найдено.'));
+        listBox.querySelector('.cd-list-page').textContent=(listPage+1)+' / '+pageCount+' · '+keep.length;
+        listBox.querySelector('.cd-list-prev').disabled=listPage===0;listBox.querySelector('.cd-list-next').disabled=listPage===pageCount-1;body.scrollTop=scroll;
     }
 
     function closeList() { listBox?.remove(); listBox = null; }
 
     function openList() {
-        closeList();
+        closeList();listPage=0;
         listBox = mk('div', 'cd-ov');
         listBox.innerHTML = `<div class="cd-pn" role="dialog" aria-label="Описания чатов">
 <div class="cd-hd"><b>Описания чатов</b><button class="cd-x" type="button" aria-label="Закрыть">✕</button></div>
@@ -772,11 +811,13 @@
 <div class="cd-bar2"><input class="cd-lq text_pole" type="search" placeholder="Поиск по описаниям…" aria-label="Поиск по описаниям" style="flex:1;min-width:160px">
 <select class="cd-f text_pole" aria-label="Фильтр"><option value="all">Все</option><option value="done">Готово</option><option value="queue">В очереди</option><option value="err">Ошибки</option><option value="stale">Устарело</option><option value="manual">Правленые</option></select></div>
 <div class="cd-bar2"><button class="cd-btn cd-chk" type="button" style="margin-top:0">Проверить устаревшие</button><button class="cd-btn cd-upd" type="button" style="margin-top:0">Обновить устаревшие</button><button class="cd-btn cd-copy" type="button" style="margin-top:0">Копировать список</button></div>
-<div class="cd-body"></div></div>`;
+<div class="cd-body"></div><div class="cd-list-nav"><button type="button" class="cd-btn cd-list-prev" aria-label="Предыдущая страница">‹</button><span class="cd-list-page"></span><button type="button" class="cd-btn cd-list-next" aria-label="Следующая страница">›</button></div></div>`;
         listBox.addEventListener('click', (e) => { if (e.target === listBox) closeList(); });
         listBox.querySelector('.cd-x').addEventListener('click', closeList);
-        listBox.querySelector('.cd-f').addEventListener('change', renderList);
-        listBox.querySelector('.cd-lq').addEventListener('input', renderList);
+        const resetList=()=>{listPage=0;renderList();if(listBox)listBox.querySelector('.cd-body').scrollTop=0;};
+        listBox.querySelector('.cd-f').addEventListener('change',resetList);listBox.querySelector('.cd-lq').addEventListener('input',resetList);
+        for(const [sel,delta] of [['.cd-list-prev',-1],['.cd-list-next',1]])listBox.querySelector(sel).addEventListener('click',()=>{listPage=Math.max(0,listPage+delta);renderList();if(listBox)listBox.querySelector('.cd-body').scrollTop=0;});
+        listBox.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();closeList();}});
         const chk = listBox.querySelector('.cd-chk');
         chk.addEventListener('click', async () => {
             chk.disabled = true; chk.textContent = 'Проверяю…';
@@ -794,7 +835,7 @@
         });
         listBox.querySelector('.cd-copy').addEventListener('click', async () => {
             const s = S();
-            const text = listRows().filter(r => r.st === 'done').map(r => {
+            const text = listRows().filter(r => s.digests[r.key]).map(r => {
                 const ch = charByAvatar(r.avatar);
                 return `${ch ? ch.name : r.avatar} | ${niceDate(r.fileName) || r.fileName} | ${s.digests[r.key]}`;
             }).join('\n');
@@ -826,11 +867,11 @@
     };
 
     function mergeImport(j) {
-        if (!j || j.app !== 'chat-digest' || !j.digests || typeof j.digests !== 'object') throw new Error('format');
+        if(!j||j.app!=='chat-digest'||j.v!==1||!j.digests||typeof j.digests!=='object'||Array.isArray(j.digests)||Object.keys(j.digests).length>20000)throw Error('format');
         const s = S();
         let add = 0, upd = 0, skip = 0;
         for (const [k, v] of Object.entries(j.digests)) {
-            if (typeof v !== 'string' || !k.includes('|') || v.length > 600) { skip++; continue; }
+            if(typeof v!=='string'||!stability.keepKey(k)||!v.trim()||v.length>600||pendingKeys.has(k)) { skip++; continue; }
             const m = pickMeta(j.meta?.[k]);
             if (!s.digests[k]) { s.digests[k] = v; s.meta[k] = m; add++; }
             else if (m.manual && !s.meta[k]?.manual && s.digests[k] !== v) { s.digests[k] = v; s.meta[k] = m; upd++; }
@@ -846,7 +887,7 @@
         inp.onchange = async () => {
             const f = inp.files?.[0];
             if (!f) return;
-            try { mergeImport(JSON.parse(await f.text())); }
+            try {if(f.size>20*1024*1024)throw Error('file too large');mergeImport(JSON.parse(await f.text()));}
             catch { toastr.error('Файл не похож на экспорт Chat Digest.'); }
         };
         inp.click();
@@ -854,7 +895,8 @@
 
     // ---------- настройки ----------
     let t = null;
-    const schedule = () => { clearTimeout(t); t = setTimeout(applyAll, 300); };
+    // Throttle rather than restart a debounce on every streamed token.
+    const schedule=()=>{if(t!==null)return;t=setTimeout(()=>{t=null;try{applyAll();}catch(e){console.warn('[Chat Digest] render',e);}},300);};
 
     // CD_SETTINGS_MARKUP_START
     function settingsMarkup(){
@@ -862,7 +904,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
  <div class="inline-drawer-toggle inline-drawer-header"><b>Chat Digest</b><span id="cd_hdr"></span><span class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></span></div>
  <div class="inline-drawer-content">
   <div class="cds-shell">
-   <div class="cds-top"><span class="cds-brand"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Storybook <small>1.8</small></span><label class="cds-switch" title="Включить Chat Digest"><input id="cd_enabled" type="checkbox"><span>Вкл.</span></label></div>
+   <div class="cds-top"><span class="cds-brand"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Storybook <small>2.0</small></span><label class="cds-switch" title="Включить Chat Digest"><input id="cd_enabled" type="checkbox"><span>Вкл.</span></label></div>
    <div class="cds-stats"><span><b id="cds_digest_count">0</b> описаний</span><span><b id="cds_book_count">0</b> книг</span><span><b id="cds_draft_count">0</b> черн.</span></div>
    <div class="cds-tabs" role="tablist" aria-label="Разделы Chat Digest">
     <button type="button" id="cds_tab_digest" data-cd-tab="digest" role="tab" aria-controls="cds_p_digest"><i class="fa-solid fa-list" aria-hidden="true"></i> Описания</button>
@@ -917,7 +959,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
      <small class="cds-hint">Сбросы раздельные. Чаты не удаляются.</small>
     </div>
    </section>
-   <div class="cds-status" aria-label="Прогресс обработки"><div class="cds-status-top"><span id="cds_activity" role="status">Нет активных запросов</span><button type="button" id="cds_stop_book" hidden title="Остановить текущую книгу и сохранить готовые части"><i class="fa-solid fa-stop" aria-hidden="true"></i> Стоп</button></div><div id="cd_bar" class="cds-meter" role="progressbar" aria-label="Обработка" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="cd_bar_fill"></div></div><small id="cd_status"></small></div>
+   <div class="cds-status" aria-label="Прогресс обработки"><div class="cds-status-top"><span id="cds_activity" role="status">Нет активных запросов</span><button type="button" id="cds_stop_digest" hidden title="Остановить очередь описаний">Стоп описаний</button><button type="button" id="cds_resume_digest" hidden title="Разрешить автоматические описания снова">Продолжить</button><button type="button" id="cds_stop_book" hidden title="Остановить текущую книгу и сохранить готовые части"><i class="fa-solid fa-stop" aria-hidden="true"></i> Стоп</button></div><div id="cd_bar" class="cds-meter" role="progressbar" aria-label="Обработка" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="cd_bar_fill"></div></div><small id="cd_status"></small></div>
   </div>
  </div>
 </div>`;
@@ -934,16 +976,17 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         cdText('cds_current_state',c?(draft?'Есть черновик · можно продолжить':r?(r.n+' сообщ.'+(r.pinned?' · закреплена':'')):'Книга ещё не создана'):'Нет активной истории');
         const open=cdSettingsRoot.querySelector('#cds_open_book');open.disabled=!s.enabled||!b.enabled||!c;cdText('cds_open_book',draft?'Продолжить':r?'Открыть':'Создать');
         const currentJob=c&&sbJobs.get(c.key),job=currentJob||sbJobs.values().next().value;
-        const stop=cdSettingsRoot.querySelector('#cds_stop_book');stop.hidden=!currentJob;stop.disabled=!!currentJob?.cancel;
+        const stop=cdSettingsRoot.querySelector('#cds_stop_book');stop.hidden=!job;stop.disabled=!!job?.cancel;
+        const digestStop=cdSettingsRoot.querySelector('#cds_stop_digest'),resume=cdSettingsRoot.querySelector('#cds_resume_digest');digestStop.hidden=!running||digestPaused;resume.hidden=!digestPaused;resume.disabled=running||!s.enabled;
         const pct=job?Math.round(100*job.done/Math.max(1,job.total)):cdDigestPercent;
-        const label=job?('Книги · '+job.done+'/'+job.total+' · '+job.label+(sbJobs.size>1?' · активных '+sbJobs.size:'')):running?'Описания · '+(done+errs)+'/'+total:'Нет активных запросов';
+        const label=job?('Книги · '+job.done+'/'+job.total+' · '+job.label+(sbJobs.size>1?' · активных '+sbJobs.size:'')):running?'Описания · '+(done+errs+skipped)+'/'+total:digestPaused?'Описания на паузе':'Нет активных запросов';
         cdText('cds_activity',label);
         cdText('cd_status',running?cdLastStatus:cdLastStatus||'');
         const meter=cdSettingsRoot.querySelector('#cd_bar'),fill=cdSettingsRoot.querySelector('#cd_bar_fill');
         const width=Math.max(0,Math.min(100,pct))+'%';if(fill.style.width!==width)fill.style.width=width;
         meter.setAttribute('aria-valuenow',String(Math.max(0,Math.min(100,pct))));
         meter.hidden=!job&&!running&&!cdLastStatus;
-        cdText('cd_hdr',job?'Книга '+job.done+'/'+job.total:running?(done+errs)+'/'+total:'');
+        cdText('cd_hdr',job?'Книга '+job.done+'/'+job.total:running?(done+errs+skipped)+'/'+total:'');
         cdSettingsRoot.querySelector('#cd_all').disabled=!s.enabled||!curChar();
     }
     function cdEditAdvanced(kind){
@@ -991,7 +1034,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         options('cds_retention',[[24,'1 день'],[48,'2 дня'],[0,'Бессрочно']],b.retentionHours);
         options('cds_layout',[['book','Книга'],['classic','Компактный']],b.layout);
         const settingsAfter=()=>{schedule();sbRender();};
-        bind('cd_enabled',s,'enabled',{after:()=>{if(!s.enabled){sbClose();sbDismissNotice();}schedule();}});
+        bind('cd_enabled',s,'enabled',{after:()=>{if(!s.enabled){stopDigests();for(const job of sbJobs.values()){job.cancel=true;job.controller.abort();}sbClose();sbLibraryClose();sbDismissNotice();closeList();}else digestPaused=false;schedule();}});
         bind('cd_auto',s,'auto',{after:schedule});bind('cd_autostale',s,'autoStale',{after:schedule});
         for(const [id,key] of [['cd_stale','staleMin'],['cd_samples','samples'],['cd_chars','charsPerMsg'],['cd_tokens','maxTokens'],['cd_rpm','rpm'],['cd_delay','delayMs'],['cd_retries','aiRetries'],['cd_timeout','aiTimeoutSec'],['cd_book_context','bookContext'],['cd_book_steps','bookMaxSteps']])bind(id,s,key,{num:true,after:settingsAfter});
         bind('cd_profile',s,'profileId',{after:()=>{warned=false;schedule();}});bind('cd_book_profile',s,'bookProfileId');bind('cd_book_mode',s,'bookMode',{after:settingsAfter});
@@ -1006,7 +1049,8 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         click('cd_reset',()=>{if(running)return toastr.warning('Сначала завершите очередь описаний.');if(!confirm('Удалить все короткие описания, включая правленые вручную?'))return;s.digests={};s.meta={};failed.clear();failMsg.clear();save();renderList();applyAll();cdRefreshSettings();toastr.info('Описания удалены');});
         click('cds_reset_books',()=>{if(sbJobs.size)return toastr.warning('Сначала остановите генерацию книг.');if(!confirm('Удалить все книги, черновики и закреплённые пересказы? Короткие описания останутся.'))return;b.records={};b.progress={};save();sbRender();cdRefreshSettings();sbLibraryRender();});
         click('cds_prompt',()=>cdEditAdvanced('prompt'));click('cds_selectors',()=>cdEditAdvanced('selectors'));click('cds_open_book',()=>sbOpen());click('cds_library',()=>sbLibraryOpen());
-        click('cds_stop_book',()=>{const c=sbCurrent(),job=c&&sbJobs.get(c.key);if(!job)return;job.cancel=true;job.controller.abort();job.label='Остановка · готовые части сохраняются…';sbRender();cdRefreshSettings();});
+        click('cds_stop_book',()=>{const c=sbCurrent(),job=(c&&sbJobs.get(c.key))||sbJobs.values().next().value;if(!job)return;job.cancel=true;job.controller.abort();job.label='Остановка · готовые части сохраняются…';sbRender();cdRefreshSettings();});
+        click('cds_stop_digest',stopDigests);click('cds_resume_digest',()=>{digestPaused=false;digestActivity='';schedule();cdRefreshSettings();});
         const tabs=[...root.querySelectorAll('[data-cd-tab]')],panels=[...root.querySelectorAll('[data-cd-panel]')],subtabs=[...root.querySelectorAll('[data-cd-sub]')],pages=[...root.querySelectorAll('[data-cd-page]')];
         function sub(id){const group=id.split(':')[0];for(const e of subtabs)if(e.dataset.cdSub.startsWith(group+':'))e.setAttribute('aria-pressed',String(e.dataset.cdSub===id));for(const e of pages)if(e.dataset.cdPage.startsWith(group+':'))e.hidden=e.dataset.cdPage!==id;}
         function tab(id,focus=false){if(!tabs.some(e=>e.dataset.cdTab===id))id='digest';for(const e of tabs){const on=e.dataset.cdTab===id;e.setAttribute('aria-selected',String(on));e.tabIndex=on?0:-1;if(on&&focus)e.focus();}for(const e of panels)e.hidden=e.dataset.cdPanel!==id;if(id==='ai')profiles();cdRefreshSettings();}
@@ -1099,6 +1143,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         s.storybook ??= {};
         const b=s.storybook;
         for(const [k,v] of Object.entries({enabled:true,auto:true,away:72,layout:'book',decor:true,animation:true,coverColors:true,retentionHours:48,records:{},visits:{},progress:{}})) if(!(k in b)) b[k]=v;
+        for(const k of ['records','visits','progress'])if(!b[k]||typeof b[k]!=='object'||Array.isArray(b[k]))b[k]={};
         return b;
     }
     function sbCurrent() {
@@ -1123,11 +1168,11 @@ return `<div class="inline-drawer" id="chat_digest_settings">
             date:m.send_date, hidden:!!m.is_system
         })).filter(m=>m.text);
     }
-    async function sbReadFull(current) {
+    async function sbReadFull(current,signal) {
         // Read-only API, same saved chat as the original Chat Digest. No /unhide, no chat writes.
         const res=await fetch('/api/chats/get',{
             method:'POST',headers:ctx().getRequestHeaders(),
-            body:JSON.stringify({ch_name:current.name,file_name:current.fileName,avatar_url:current.avatar})
+            body:JSON.stringify({ch_name:current.name,file_name:current.fileName,avatar_url:current.avatar}),signal
         });
         if(!res.ok)throw new Error('Не удалось прочитать файл чата: HTTP '+res.status);
         const raw=await res.json();
@@ -1135,17 +1180,15 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         const disk=sbMessages(raw);
         if(sbCurrent()?.key!==current.key)throw new Error('Чат изменился во время чтения.');
         const live=sbMessages();
-        // Prefer live edits only if it really contains the whole saved sequence (or its prefix).
-        // A truncated live chat must never replace a longer saved chat.
-        if(live.length>disk.length && (!disk.length || (live[0]?.name===disk[0]?.name && live[0]?.text===disk[0]?.text && disk.every((m,i)=>m.name===live[i]?.name&&m.text===live[i]?.text))))return live;
-        if(live.length===disk.length && disk.length && live[0]?.name===disk[0]?.name && live[0]?.text===disk[0]?.text && live.every((m,i)=>m.name===disk[i]?.name && (m.date===disk[i]?.date || m.text===disk[i]?.text)))return live;
-        return disk;
+        return stability.chooseHistory(disk,live);
     }
     async function sbLoadView(v,current) {
+        if(!current||current.key!==v.key||v.archive)return;
+        v.loadController?.abort();const controller=v.loadController=new AbortController();
         v.loading=true;v.sourceError='';sbRender();
-        try {v.messages=await sbReadFull(current);}
-        catch(e){v.sourceError=sbStr(e?.message||String(e),300);}
-        finally {v.loading=false;if(sbView===v)sbRender();}
+        try{const messages=await sbReadFull(current,controller.signal);if(v.loadController===controller&&!controller.signal.aborted)v.messages=messages;}
+        catch(e){if(v.loadController===controller&&!controller.signal.aborted)v.sourceError=sbStr(e?.message||String(e),300);}
+        finally{if(v.loadController===controller){v.loadController=null;v.loading=false;if(sbView===v)sbRender();}}
     }
     function sbSignature(msgs) {
         let hash=2166136261;
@@ -1294,12 +1337,12 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         notice.addEventListener('focusin',()=>clearTimeout(sbNoticeTimer));notice.addEventListener('focusout',e=>{if(!notice.contains(e.relatedTarget))arm();});
         arm();
     }
-    function sbClose() {
+    function sbClose(skipPrune=false) {
         if(!sbView)return;
-        const old=sbView; sbView=null;
+        const old=sbView;sbView=null;old.loadController?.abort();
         if(old.el.open)old.el.close(); old.el.remove();
         if(old.focus?.isConnected)old.focus.focus();
-        sbPrune();sbLibraryRender();
+        if(skipPrune!==true){sbPrune();sbLibraryRender();}
     }
     function sbButton(label,action,cls='sb-btn') {
         const b=mk('button',cls,label); b.type='button'; b.addEventListener('click',action); return b;
@@ -1355,14 +1398,18 @@ return `<div class="inline-drawer" id="chat_digest_settings">
     function sbRender() {
         cdRefreshSettings();const v=sbView;if(!v)return;
         const b=sbState(),r=b.records[v.key],job=v.archive?null:sbJobs.get(v.key),draft=b.progress[v.key]?.draft;
-        const toc=v.el.querySelector('.sb-header button');if(toc)toc.disabled=!r||b.layout==='classic';
+        const toc=v.el.querySelector('.sb-header button');if(toc)toc.disabled=!r;
         const msgs=v.messages, n=msgs?.length;
         if(v.statMsgs!==msgs){v.statMsgs=msgs;v.hidden=msgs?.filter(m=>m.hidden).length||0;v.signature=msgs?sbSignature(msgs):null;}
         const hidden=v.hidden||0, changed=r && (r.source!==2 || (msgs && (r.n!==n||r.signature!==v.signature)));
         v.el.classList.toggle('sb-nodecor',!b.decor);
         v.el.classList.toggle('sb-noanim',!b.animation);
-        v.body.replaceChildren();v.footer.replaceChildren();v.status.replaceChildren();
-        const reader=mk('div','sb-reader');v.body.append(reader);v.reader=reader;
+        const priorScroll=v.reader?.scrollTop||0;
+        const renderKey=JSON.stringify([v.page,!!v.contents,b.layout,b.decor,b.animation,b.coverColors,matchMedia('(min-width: 760px)').matches,!!job]);
+        const reuse=!!(r&&v.reader?.isConnected&&v.renderRecord===r&&v.renderKey===renderKey);
+        v.footer.replaceChildren();v.status.replaceChildren();
+        let reader=v.reader;
+        if(!reuse){v.body.replaceChildren();reader=mk('div','sb-reader');v.body.append(reader);v.reader=reader;v.renderRecord=r;v.renderKey=renderKey;}
         const actions=mk('div','sb-actions');v.footer.append(actions);
         if(v.archive)sbText(v.status,'span','','Библиотека · сохранённая книга'+(r?.sampled?' · по выборке':'')+(r?.source!==2?' · требует проверки при обновлении':''));
         else if(job) {
@@ -1390,24 +1437,24 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         v.page=bookContent.page(r,v.page||0);
         const classic=b.layout==='classic',navInfo=bookContent.navigation(r,v.page,!classic&&matchMedia('(min-width: 760px)').matches),spread=navInfo.visible.length>1;
         v.body.classList.toggle('sb-classic',classic);
-        if(v.contents) {
+        if(!reuse&&v.contents) {
             const toc=mk('div','sb-toc');reader.append(toc);sbText(toc,'h2','sb-heading','Оглавление');
             bookContent.sections(r).forEach((id,i)=>toc.append(sbButton((i?String(i).padStart(2,'0')+'  ·  ':'')+SB_NAMES[id],()=>{v.contents=false;sbGo(id);},'sb-btn sb-toc-item')));
-        } else {
+        } else if(!reuse){
             const pages=mk('div','sb-pages'+(spread?' sb-spread':''));reader.append(pages);
             for(const id of classic?bookContent.sections(r):navInfo.visible)sbPage(pages,id,r);
         }
-        if(!classic&&!v.contents) {
+        if(!reuse&&!classic&&!v.contents) {
             const nav=mk('div','sb-nav');v.body.append(nav);
             const prev=sbButton('‹',()=>sbTurn(-1));
             const next=sbButton('›',()=>sbTurn(1));
             prev.disabled=navInfo.prev===null;next.disabled=navInfo.next===null;prev.setAttribute('aria-label','Предыдущая страница');next.setAttribute('aria-label','Следующая страница');
             nav.append(prev,mk('span','sb-muted',navInfo.label),next);
         }
-        if(!job){actions.append(sbButton(r.pinned?'Открепить':'Закрепить',()=>{r.pinned=!r.pinned;save();sbRender();sbLibraryRender();}));}
+        if(!job&&!sbJobs.has(v.key)){actions.append(sbButton(r.pinned?'Открепить':'Закрепить',()=>{r.pinned=!r.pinned;if(!r.pinned)r.retentionAt=Date.now();save();sbRender();sbLibraryRender();}));}
         if(ready){const go=sbButton(draft&&preview?.seed?'Продолжить':changed?'Обновить':'Пересоздать',()=>sbGenerate(v,!(changed||draft)),'sb-btn sb-refresh');go.disabled=!!(preview?.error||preview?.over);actions.append(go);if(draft)actions.append(sbButton('Сбросить прогресс',()=>sbForgetDraft(v.key)));if(preview?.seed)actions.append(sbButton('С нуля',()=>{if(confirm('Начать анализ заново? Готовая книга останется до успешного завершения.'))sbGenerate(v,true);}));}
         if(v.archive&&sbCurrent()?.key===v.key&&S().enabled&&b.enabled)actions.append(sbButton('Открыть в текущем чате',()=>{sbClose();sbLibraryClose();sbOpen();}));
-        actions.append(sbButton(v.archive?'К библиотеке':'Вернуться в историю',sbClose,'sb-btn sb-primary'));
+        actions.append(sbButton(v.archive?'К библиотеке':'Вернуться в историю',sbClose,'sb-btn sb-primary'));if(!reuse)reader.scrollTop=priorScroll;
     }
     function sbTurn(delta){
         const v=sbView,r=v&&sbState().records[v.key];if(!r)return;
@@ -1416,18 +1463,18 @@ return `<div class="inline-drawer" id="chat_digest_settings">
     }
     function sbGo(p){
         const v=sbView,r=v&&sbState().records[v.key];if(!r)return;
-        v.page=bookContent.page(r,p);r.page=v.page;save();sbRender();if(v.reader)v.reader.scrollTop=0;
+        v.page=bookContent.page(r,p);r.page=v.page;save();sbRender();if(v.reader){v.reader.scrollTop=0;if(sbState().layout==='classic')v.reader.querySelector('.sb-page-'+v.page)?.scrollIntoView({block:'start'});}
     }
     async function sbGenerate(v,force=false) {
         const current=sbCurrent(),b=sbState(),s=S();
-        if(v.archive||!current||current.key!==v.key||sbJobs.has(v.key))return;
+        if(v.archive||!s.enabled||!b.enabled||!current||current.key!==v.key||sbJobs.has(v.key))return;
         const profile=s.bookProfileId||s.profileId;
         if(!profile){v.error='Выберите профиль подключения для книг в Chat Digest.';sbRender();return;}
         const old=b.records[v.key],job={done:0,total:1,label:'Чтение полного файла чата…',cancel:false,controller:new AbortController()};
         v.error='';sbJobs.set(v.key,job);sbRender();
         const repaint=()=>{if(sbView?.key===v.key)sbRender();else cdRefreshSettings();};
         try {
-            const msgs=await sbReadFull(current);if(!msgs.length)throw new Error('В чате нет сообщений для пересказа.');
+            const msgs=await sbReadFull(current,job.controller.signal);if(!msgs.length)throw new Error('В чате нет сообщений для пересказа.');
             if(job.cancel)throw Error('Пересказ остановлен.');
             v.messages=msgs;if(sbView?.key===v.key)sbView.messages=msgs;
             const p=sbPlan(v,msgs,s,force);
@@ -1464,7 +1511,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
             if(old)Object.assign(r,{title:old.title||r.title,subtitle:old.subtitle||r.subtitle,theme:old.theme||r.theme,symbol:old.symbol||r.symbol});
             Object.assign(r,{source:2,n:msgs.length,hidden:msgs.filter(m=>m.hidden).length,signature:sbSignature(msgs),prefixHash,at:Date.now(),page:bookContent.page(r,old?.page||0),mode:p.mode,sampled:p.sampled,pinned:!!old?.pinned,readAt:old?.readAt||Date.now()});
             if(!p.sampled){
-                if(p.direct)state=bookProgress.addPoint(state,p.text,p.text.length,bookProgress.bookLedger(r),'book',prefixHash);
+                state=bookProgress.addPoint(state,p.text,p.text.length,bookProgress.bookLedger(r),'book',prefixHash);
                 b.progress[v.key]={...state,draft:false,at:Date.now()};
             }else delete b.progress[v.key];
             b.records[v.key]=r;v.page=r.page;if(sbView?.key===v.key)sbView.page=r.page;
@@ -1477,7 +1524,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         if(!archive&&(!S().enabled||!b.enabled))return;
         const c=archive?{key:archiveKey}:sbCurrent();if(!c){toastr.info('Storybook: откройте личный чат персонажа.');return;}
         if(archive&&!b.records[c.key]){toastr.info('Книга больше не доступна.');sbLibraryRender();return;}
-        if(sbView?.key===c.key&&sbView.archive===archive)return;sbClose();sbDismissNotice();
+        if(sbView?.key===c.key&&sbView.archive===archive)return;sbClose(true);sbDismissNotice();
         if(b.records[c.key]){b.records[c.key].readAt=Date.now();save();}
         const el=mk('dialog','sb-dialog');el.setAttribute('aria-label','Ранее в этой истории');
         const header=mk('header','sb-header'), label=mk('div','sb-brand','Chat Digest · Storybook');
@@ -1541,7 +1588,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
             frame.append(mark,emblem,mk('span','sbl-title',r.title),mk('span','sbl-subtitle',r.subtitle||'История ещё не окончена'));cover.append(frame);
             const meta=mk('div','sbl-meta'),char=mk('b','',x.character);char.title=x.character;meta.append(char,mk('small','',r.n+' сообщ.'+(x.draft?' · черновик':'')));
             const actions=mk('div','sbl-actions');
-            const pin=sbLibraryButton(r.pinned?'♥':'♡',()=>{r.pinned=!r.pinned;save();cdRefreshSettings();sbLibraryRender();},'sbl-btn sbl-icon',r.pinned?'Убрать из избранного: '+r.title:'В избранное: '+r.title);pin.setAttribute('aria-pressed',String(!!r.pinned));
+            const pin=sbLibraryButton(r.pinned?'♥':'♡',()=>{if(sbJobs.has(x.key))return;r.pinned=!r.pinned;if(!r.pinned)r.retentionAt=Date.now();save();cdRefreshSettings();sbLibraryRender();},'sbl-btn sbl-icon',r.pinned?'Убрать из избранного: '+r.title:'В избранное: '+r.title);pin.setAttribute('aria-pressed',String(!!r.pinned));pin.disabled=sbJobs.has(x.key);
             const del=sbLibraryButton('',()=>{
                 if(sbJobs.has(x.key)||sbView?.key===x.key)return toastr.warning('Сначала завершите чтение или генерацию.');
                 if(!confirm('Удалить книгу «'+r.title+'» и её контрольные точки? Сам чат останется.'))return;
@@ -1617,7 +1664,7 @@ return `<div class="inline-drawer" id="chat_digest_settings">
                 const item=mk('div','list-group-item flex-container flexGap5 interactable');item.id=id;item.tabIndex=0;item.setAttribute('role','button');item.append(sbIcon('book'),mk('span','',label));item.querySelector('svg').style.cssText='width:18px;height:18px';item.onclick=action;item.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();action();}};menu.append(item);
             }
         };
-        addMenu();new MutationObserver(addMenu).observe(document.body,{childList:true,subtree:true});
+        addMenu();cdMenuRefresh=addMenu;
         const c=ctx();c.eventSource?.on(c.event_types?.CHAT_CHANGED||'chat_changed',sbVisit);
         window.addEventListener('pagehide',()=>{if(sbActive){b.visits[sbActive]=Date.now();save();}});
         document.addEventListener('visibilitychange',()=>{
@@ -1629,13 +1676,21 @@ return `<div class="inline-drawer" id="chat_digest_settings">
         sbVisit();
     }
 
+    let cdMenuRefresh=()=>{};
     jQuery(() => {
+        if(document.getElementById('chat_digest_settings'))return;
         S();
         $('head').append(`<style id="cd_css">${CSS}</style>`);
         renderSettings();
         try { sbInit(); } catch(e) { console.error('[Chat Digest Storybook] init',e); }
         const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov,.sb-dialog,.sb-notice,.cds-dialog,.sbl-dialog,#cd_storybook_menu,#cd_library_menu');
-        new MutationObserver((muts) => { if (!muts.every(m => ours(m.target))) schedule(); }).observe(document.body, { childList: true, subtree: true });
+        const relevant='#extensionsMenu,.select_chat_block,.jd-archives-dialog,.jd-save-row';
+        const touches=n=>n.nodeType===1&&!ours(n)&&(n.matches?.(relevant)||n.querySelector?.(relevant));
+        new MutationObserver(muts=>{
+            const selector=S().itemSel;
+            let custom=false;try{custom=selector!==DEFAULTS.itemSel;}catch{}
+            if(muts.some(m=>!ours(m.target)&&(m.target.closest?.(relevant)||[...m.addedNodes,...m.removedNodes].some(touches)||custom))){cdMenuRefresh();schedule();}
+        }).observe(document.body,{childList:true,subtree:true});
         schedule();
     });
 })();

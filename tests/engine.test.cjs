@@ -119,7 +119,7 @@ test('invalid file and malformed records are rejected',()=>{
  const p=L.unpack({app:'chat-digest-storybook',v:1,books:{'bad':{title:'x'},'a|b':null,'a|c':{title:'ok'}}},x=>x);assert.equal(p.invalid,2);assert.equal(p.books.length,1);assert.equal(L.validKey('a|b|c'),false);
 });
 test('library reader is isolated from chat generation and shelf is accessible',()=>{
- assert.ok(source.includes('if(v.archive||!current'));assert.ok(source.includes('if(archive)sbRender();else sbLoadView(sbView,c)'));assert.ok(source.includes('id="cds_library"'));assert.ok(source.includes('cd_library_menu'));
+ assert.ok(source.includes('if(v.archive||!s.enabled||!b.enabled||!current'));assert.ok(source.includes('if(archive)sbRender();else sbLoadView(sbView,c)'));assert.ok(source.includes('id="cds_library"'));assert.ok(source.includes('cd_library_menu'));
 });
 
 
@@ -161,4 +161,37 @@ test('expanded schema respects small context and direct generation',()=>{
   const p=E.plan(msg(40,100),E.config({bookMode:mode,bookContext:4096}));
   assert.ok(p.budget>=1200);assert.ok(p.chunks.every(c=>E.tokens(c)<=p.budget));assert.ok(p.out<=901);
  }
+});
+
+
+const stabilityBody=source.split('// CD_STABILITY_START')[1].split('// CD_STABILITY_END')[0];
+const T=vm.runInNewContext(stabilityBody+'\ncreateStabilityTools();');
+test('digest sample stays bounded and includes latest message for all sizes',()=>{
+ for(let len=0;len<=60;len++)for(const n of [2,3,4,5,12,40]){
+  const msgs=Array.from({length:len},(_,i)=>i),g=T.sample(msgs,n),all=[...g.start,...g.mid,...g.end];
+  assert.equal(all.length,Math.min(len,n));assert.equal(new Set(all).size,all.length);
+  if(len)assert.equal(all.at(-1),len-1);
+ }
+});
+test('disk is preferred for truncated or unrelated live history',()=>{
+ const disk=[{name:'A',text:'one',date:'1'},{name:'B',text:'two',date:'2'}];
+ assert.equal(T.chooseHistory(disk,[disk[1]]),disk);
+ const live=[{...disk[0],text:'edited'},disk[1],{name:'A',text:'new',date:'3'}];
+ assert.equal(T.chooseHistory(disk,live),live);
+ const unrelated=[{name:'A',text:'one'},{name:'B',text:'different'}],noDates=disk.map(x=>({name:x.name,text:x.text}));
+ assert.equal(T.chooseHistory(noDates,unrelated),noDates);
+});
+test('queue state, validation and bounded ephemeral cache',()=>{
+ assert.equal(T.state(true,true,false),'queue');assert.equal(T.state(true,false,true),'err');assert.equal(T.state(true,false,false),'done');
+ assert.ok(T.keepKey('a.png|chat'));assert.equal(T.keepKey('|chat'),false);assert.equal(T.keepKey('a|b|c'),false);
+ const map=new Map();for(let i=0;i<50;i++)T.boundedSet(map,i,i,10);assert.equal(map.size,10);assert.equal(map.has(0),false);
+});
+test('final UI retains compact tabs, cancellation controls and pagination',()=>{
+ assert.ok(source.includes('id="cds_stop_digest"'));assert.ok(source.includes('id="cds_resume_digest"'));assert.ok(source.includes('cd-list-prev'));assert.ok(source.includes('cleanupDigestDOM()'));assert.ok(source.includes('activeDigest?.controller.abort()'));
+});
+
+test('oversized final ledger remains valid JSON and retains ending',()=>{
+ const r={last:'Последняя сцена',scene:{place:'Дом'},prologue:'x'.repeat(4000),events:Array.from({length:20},(_,i)=>({title:'Chapter '+i,text:'a'.repeat(900)})),details:Array.from({length:18},()=>({title:'detail',text:'b'.repeat(650)})),relations:[]};
+ const packed=P.bookLedger(r),parsed=JSON.parse(packed);
+ assert.ok(packed.length<=24000);assert.equal(parsed.last,r.last);assert.equal(parsed.scene.place,'Дом');assert.ok(parsed.events.length>0);
 });

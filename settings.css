@@ -98,3 +98,14 @@
 .sb-dialog .sb-resume-scene{margin-top:14px;padding:12px;border-radius:8px;border:1px solid var(--SmartThemeBorderColor,currentColor);background:color-mix(in srgb,var(--SmartThemeQuoteColor,currentColor) 7%,transparent)}
 .sb-dialog .sb-resume-scene .sb-prose{margin:5px 0 0}
 @media(max-width:759px){.sb-dialog .sb-chapters{gap:11px}.sb-dialog .sb-chapter{padding-bottom:10px}.sb-dialog .sb-detail{padding:8px}.sb-dialog .sb-chapter-title{font-size:1.08em}}
+
+/* 2.0 — compact pagination and consistent theme colors */
+.cd-ov .cd-list-nav{display:flex;align-items:center;justify-content:center;gap:12px;padding:4px 0;flex-shrink:0;font-size:.8em}
+.cd-ov .cd-list-nav button{margin:0;min-width:36px;min-height:32px}
+.cd-ov .cd-list-nav button:disabled{opacity:.35}
+.cd-l1,.cd-l2{color:var(--SmartThemeBodyColor,currentColor);background:color-mix(in srgb,var(--SmartThemeQuoteColor,currentColor) 15%,transparent)}
+#chat_digest_settings .cds-status-top{flex-wrap:wrap}
+#chat_digest_settings .cds-status-top>span{flex:1 1 100px}
+#chat_digest_settings .cds-status-top button{min-height:28px;padding:3px 6px}
+.sb-dialog .sb-actions{gap:4px}
+.sb-dialog .sb-actions .sb-btn{font-size:.79em}
