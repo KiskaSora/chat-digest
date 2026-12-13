@@ -41,3 +41,47 @@ test('queued cancellation does not call API',async()=>{
  const d=mock(),s=E.scheduler(d),c=new AbortController();let calls=0;c.abort();
  await assert.rejects(s.run(async()=>{calls++;},{signal:c.signal,settings:()=>({})}),/остановлен/);assert.equal(calls,0);
 });
+
+
+const progressBody=source.split('// CD_PROGRESS_START')[1].split('// CD_PROGRESS_END')[0];
+const P=vm.runInNewContext(progressBody+'\ncreateBookProgress(E);',{E});
+const sampleHistory=()=>msg(140,2000);
+test('checkpoint survives JSON roundtrip; only exact suffix is processed',()=>{
+ const m=sampleHistory(),c=E.config({bookContext:32768}),p=P.workPlan(m,c,null,null);
+ let s={v:1,mode:c.mode,draft:true,points:[]},offset=0;
+ for(const chunk of p.chunks.slice(0,3)){offset+=chunk.length;s=P.addPoint(s,p.text,offset,'ledger '+offset);}
+ const next=P.workPlan(m,c,JSON.parse(JSON.stringify(s)),null);
+ assert.equal(next.offset,offset);assert.ok(next.steps<p.steps);assert.equal(next.chunks.join(''),p.text.slice(offset));
+});
+test('editing history rejects invalid checkpoints but preserves earlier prefix',()=>{
+ const m=sampleHistory(),c=E.config({}),p=P.workPlan(m,c,null,null);
+ let s={v:1,mode:c.mode,draft:true,points:[]},offset=0;
+ for(const chunk of p.chunks.slice(0,3)){offset+=chunk.length;s=P.addPoint(s,p.text,offset,'ledger');}
+ const mid=s.points[1].offset,edited=p.text.slice(0,mid+5)+'X'+p.text.slice(mid+6);
+ assert.equal(P.validPoints(s,c.mode,edited).at(-1).offset,mid);
+ m[0].text+=' edit';assert.equal(P.workPlan(m,c,s,null).offset,0);
+});
+test('append to a full book uses only new messages in one request',()=>{
+ const m=sampleHistory(),c=E.config({}),text=P.linesFor(m).join('');
+ const old={source:2,mode:'balanced',n:m.length,prologue:'start',last:'end',prefixHash:P.fingerprint(text,[text.length]).get(text.length)};
+ const next=P.workPlan(m.concat(msg(10,500)),c,null,old);
+ assert.equal(next.offset,text.length);assert.equal(next.steps,1);assert.equal(next.chunks[0],P.linesFor(m.concat(msg(10,500))).join('').slice(text.length));
+ assert.equal(P.workPlan(m.concat(msg(10,500)),c,null,{...old,sampled:true}).offset,0);
+ assert.equal(P.workPlan(m.concat(msg(10,500)),c,null,old,{force:true}).offset,0);
+ assert.equal(P.workPlan(m.concat(msg(10,500)),c,null,{...old,prefixHash:undefined},{legacyMatch:true}).offset,text.length);
+ assert.equal(P.workPlan(m.concat(msg(10,500)),c,null,{...old,prefixHash:undefined},{legacyMatch:false}).offset,0);
+});
+test('failed final stage needs one request; changed mode or restart uses full plan',()=>{
+ const m=sampleHistory(),c=E.config({}),text=P.linesFor(m).join('');
+ const s=P.addPoint({v:1,mode:c.mode,draft:true,points:[]},text,text.length,'complete ledger');
+ const p=P.workPlan(m,c,s,null);
+ assert.equal(p.steps,1);assert.equal(p.chunks[0],'');assert.equal(p.seed.ledger,'complete ledger');
+ assert.equal(P.workPlan(m,c,s,null,{force:true}).offset,0);
+ assert.equal(P.workPlan(m,E.config({bookMode:'literary'}),s,null).offset,0);
+});
+test('checkpoint storage bounded, expiry only applies to drafts',()=>{
+ const text='a'.repeat(1000);let s={v:1,mode:'balanced',draft:true,points:[]};
+ for(let i=1;i<=30;i++)s=P.addPoint(s,text,i*10,'ledger');
+ assert.equal(s.points.length,12);assert.equal(s.points[0].offset,10);assert.equal(s.points.at(-1).offset,300);
+ assert.ok(P.prune({...s,at:0},7*86400000));assert.ok(!P.prune({...s,draft:false,at:0},8*86400000));
+});
