@@ -361,13 +361,11 @@
     let startedAt = 0, endedAt = 0, ticker = null;
     const fmtT = (ms) => { const t = Math.floor(ms / 1000); return t < 60 ? `${t} с` : `${Math.floor(t / 60)} мин ${t % 60} с`; };
     const elapsed = () => startedAt ? fmtT((endedAt || Date.now()) - startedAt) : '';
-    function status(txt) { $('#cd_status').text(txt || ''); }
+    function status(txt) { cdLastStatus=txt||'';cdRefreshSettings(); }
     function progress(final) {
         const fin = done + errs;
         const pct = final ? 100 : (total ? Math.round(fin / total * 100) : 0);
-        $('#cd_bar_fill').css('width', pct + '%');
-        const tm = startedAt ? ' · ' + elapsed() : '';
-        $('#cd_hdr').text(final ? `✓ ${fin}${tm}` : (total ? `${fin}/${total}${tm}` : ''));
+        cdDigestPercent=pct;cdRefreshSettings();
     }
     function tick() {
         progress();
@@ -640,7 +638,7 @@
 
     function applyAll() {
         const s = S();
-        if (!s.enabled) return;
+        if (!s.enabled) {cdRefreshSettings();return;}
         addDialogButtons();
         const hosts = new Map();
         for (const t of targets()) {
@@ -669,6 +667,7 @@
             }
         }
         hosts.forEach((before, host) => { ensureSearch(host, before); applySearch(host); });
+        cdRefreshSettings();
     }
 
     // ---------- правка описания ----------
@@ -857,76 +856,163 @@
     let t = null;
     const schedule = () => { clearTimeout(t); t = setTimeout(applyAll, 300); };
 
-    function renderSettings() {
-        const s = S();
-        const profiles = ctx().extensionSettings?.connectionManager?.profiles || [];
-        const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-        const opts = ['<option value="">— не выбран —</option>']
-            .concat(profiles.map(p => `<option value="${esc(p.id)}" ${p.id === s.profileId ? 'selected' : ''}>${esc(p.name)}</option>`)).join('');
-        const html = `
-<div class="inline-drawer" id="chat_digest_settings">
-  <div class="inline-drawer-toggle inline-drawer-header"><b>Chat Digest</b><span id="cd_hdr" style="margin-left:auto;margin-right:8px;opacity:.85"></span><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
-  <div id="cd_bar" style="height:6px;margin:4px 0;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden"><div id="cd_bar_fill" style="height:100%;width:0;background:var(--SmartThemeQuoteColor,#e0749d);transition:width .3s"></div></div>
-  <div class="inline-drawer-content">
-    <label class="checkbox_label"><input type="checkbox" id="cd_enabled" ${s.enabled ? 'checked' : ''}> Включено</label>
-    <label class="checkbox_label"><input type="checkbox" id="cd_auto" ${s.auto ? 'checked' : ''}> Авто-генерация при открытии списка чатов</label>
-    <label class="checkbox_label"><input type="checkbox" id="cd_autostale" ${s.autoStale ? 'checked' : ''}> Авто-обновлять устаревшие описания</label>
-    <label>Профиль подключения</label>
-    <select id="cd_profile" class="text_pole">${opts}</select>
-    <label>Считать устаревшим, если чат вырос на (сообщений)</label><input id="cd_stale" class="text_pole" type="number" min="1" value="${s.staleMin}">
-    <label>Сообщений из чата (выборка)</label><input id="cd_samples" class="text_pole" type="number" min="2" max="40" value="${s.samples}">
-    <label>Символов на сообщение</label><input id="cd_chars" class="text_pole" type="number" min="50" max="2000" value="${s.charsPerMsg}">
-    <label>Макс. токенов ответа</label><input id="cd_tokens" class="text_pole" type="number" min="30" max="2000" value="${s.maxTokens}">
-    <details style="margin:8px 0;padding:8px;border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:8px">
-      <summary><b>AI · скорость и лимиты</b></summary>
-      <label>Общий лимит Chat Digest, запросов/мин (0 — без ограничения)</label><input id="cd_rpm" class="text_pole" type="number" min="0" max="600" value="${engine.config(s).rpm}">
-      <label>Минимальная пауза между стартами, мс</label><input id="cd_delay" class="text_pole" type="number" min="0" max="120000" value="${engine.config(s).delayMs}">
-      <label>Повторов при временной ошибке (сверх первой попытки)</label><input id="cd_retries" class="text_pole" type="number" min="0" max="5" value="${engine.config(s).retries}">
-      <label>Тайм-аут запроса, сек.</label><input id="cd_timeout" class="text_pole" type="number" min="30" max="900" value="${engine.config(s).timeoutMs/1000}">
-      <hr>
-      <label>Профиль для книг (по умолчанию — профиль описаний)</label><select id="cd_book_profile" class="text_pole"></select>
-      <label>Контекст модели для книг, токены (вход + выход)</label><input id="cd_book_context" class="text_pole" type="number" min="4096" max="1048576" step="1024" value="${engine.config(s).context}">
-      <label>Режим генерации книг</label><select id="cd_book_mode" class="text_pole"></select>
-      <label>Максимум этапов книги (без повторов)</label><input id="cd_book_steps" class="text_pole" type="number" min="1" max="100" value="${engine.config(s).maxSteps}">
-      <small>Размер контекста задавайте по реальному лимиту модели/прокси. Оценка токенов приблизительная; RPM учитывает только запросы этой вкладки Chat Digest. Экспресс использует выборку, остальные режимы читают всю историю.</small>
-    </details>
-    <label>Селектор элемента чата</label><input id="cd_item" class="text_pole" value="${s.itemSel}">
-    <label>Селектор имени файла (необязательно)</label><input id="cd_name" class="text_pole" value="${s.nameSel}">
-    <label>Селектор превью (необязательно)</label><input id="cd_prev" class="text_pole" value="${s.previewSel}">
-    <label>Промпт</label><textarea id="cd_prompt" class="text_pole" rows="4">${s.prompt}</textarea>
-    <div id="cd_status" style="margin-top:8px;opacity:.8"></div>
-    <div class="flex-container" style="margin-top:8px">
-      <div id="cd_list" class="menu_button">Список описаний</div>
-      <div id="cd_all" class="menu_button">Сгенерировать для всех чатов персонажа</div>
-      <div id="cd_export" class="menu_button">Экспорт</div>
-      <div id="cd_import" class="menu_button">Импорт</div>
-      <div id="cd_reset" class="menu_button">Сбросить кэш</div>
+    // CD_SETTINGS_MARKUP_START
+    function settingsMarkup(){
+return `<div class="inline-drawer" id="chat_digest_settings">
+ <div class="inline-drawer-toggle inline-drawer-header"><b>Chat Digest</b><span id="cd_hdr"></span><span class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></span></div>
+ <div class="inline-drawer-content">
+  <div class="cds-shell">
+   <div class="cds-top"><span class="cds-brand"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Storybook <small>1.6</small></span><label class="cds-switch" title="Включить Chat Digest"><input id="cd_enabled" type="checkbox"><span>Вкл.</span></label></div>
+   <div class="cds-stats"><span><b id="cds_digest_count">0</b> описаний</span><span><b id="cds_book_count">0</b> книг</span><span><b id="cds_draft_count">0</b> черн.</span></div>
+   <div class="cds-tabs" role="tablist" aria-label="Разделы Chat Digest">
+    <button type="button" id="cds_tab_digest" data-cd-tab="digest" role="tab" aria-controls="cds_p_digest"><i class="fa-solid fa-list" aria-hidden="true"></i> Описания</button>
+    <button type="button" id="cds_tab_book" data-cd-tab="book" role="tab" aria-controls="cds_p_book"><i class="fa-solid fa-book" aria-hidden="true"></i> Книги</button>
+    <button type="button" id="cds_tab_ai" data-cd-tab="ai" role="tab" aria-controls="cds_p_ai"><i class="fa-solid fa-bolt" aria-hidden="true"></i> AI</button>
+    <button type="button" id="cds_tab_settings" data-cd-tab="settings" role="tab" aria-controls="cds_p_settings"><i class="fa-solid fa-gear" aria-hidden="true"></i> Опции</button>
+   </div>
+   <section id="cds_p_digest" data-cd-panel="digest" role="tabpanel" aria-labelledby="cds_tab_digest" class="cds-panel" hidden>
+    <div class="cds-actions"><button type="button" id="cd_list" class="cds-primary"><i class="fa-solid fa-list" aria-hidden="true"></i> Список описаний</button><button type="button" id="cd_all" title="Создать недостающие описания всех чатов текущего персонажа">Все чаты</button></div>
+    <label class="cds-switch cds-row"><input id="cd_auto" type="checkbox"><span>Автоописания при открытии списка</span></label>
+    <label class="cds-switch cds-row"><input id="cd_autostale" type="checkbox"><span>Обновлять устаревшие</span></label>
+    <label class="cds-inline">Устаревает через (сообщ.)<input id="cd_stale" class="text_pole" type="number" min="1" max="100000"></label>
+   </section>
+   <section id="cds_p_book" data-cd-panel="book" role="tabpanel" aria-labelledby="cds_tab_book" class="cds-panel" hidden>
+    <div class="cds-current"><i class="fa-solid fa-book" aria-hidden="true"></i><div><b id="cds_current_title">Текущий чат</b><small id="cds_current_state">Нет книги</small></div><button type="button" id="cds_open_book" class="cds-primary">Открыть</button></div>
+    <label class="cds-switch cds-row"><input id="cds_book_enabled" type="checkbox"><span>Включить книги</span></label>
+    <label class="cds-switch cds-row"><input id="cds_book_auto" type="checkbox"><span>Напоминать при возвращении</span></label>
+    <div class="cds-grid"><label>После отсутствия<select id="cds_away" class="text_pole"></select></label><label>Хранить книгу<select id="cds_retention" class="text_pole" title="Закреплённые книги не удаляются; черновики хранятся 7 дней."></select></label></div>
+   </section>
+   <section id="cds_p_ai" data-cd-panel="ai" role="tabpanel" aria-labelledby="cds_tab_ai" class="cds-panel" hidden>
+    <div class="cds-segment" role="group" aria-label="Настройки AI"><button type="button" data-cd-sub="ai:models">Модели</button><button type="button" data-cd-sub="ai:limits">Лимиты</button></div>
+    <div data-cd-page="ai:models" class="cds-page">
+     <label>Модель описаний<select id="cd_profile" class="text_pole"></select></label>
+     <label>Модель книг<select id="cd_book_profile" class="text_pole"></select></label>
+     <div class="cds-grid"><label>Режим книги<select id="cd_book_mode" class="text_pole"></select></label><label>Контекст (ток.)<input id="cd_book_context" class="text_pole" type="number" min="4096" max="1048576" step="1024"></label></div>
+     <small class="cds-hint">Укажи реальный контекст модели или прокси.</small>
     </div>
+    <div data-cd-page="ai:limits" class="cds-page" hidden>
+     <div class="cds-grid"><label>RPM (0 = без лимита)<input id="cd_rpm" class="text_pole" type="number" min="0" max="600"></label><label>Пауза (мс)<input id="cd_delay" class="text_pole" type="number" min="0" max="120000"></label><label>Повторы<input id="cd_retries" class="text_pole" type="number" min="0" max="5"></label><label>Тайм-аут (сек.)<input id="cd_timeout" class="text_pole" type="number" min="30" max="900"></label></div>
+     <label class="cds-inline">Макс. этапов книги<input id="cd_book_steps" class="text_pole" type="number" min="1" max="100"></label>
+     <small class="cds-hint">Общий лимит описаний и книг в этой вкладке.</small>
+    </div>
+   </section>
+   <section id="cds_p_settings" data-cd-panel="settings" role="tabpanel" aria-labelledby="cds_tab_settings" class="cds-panel" hidden>
+    <div class="cds-segment" role="group" aria-label="Дополнительные настройки"><button type="button" data-cd-sub="settings:look">Вид</button><button type="button" data-cd-sub="settings:advanced">Текст</button><button type="button" data-cd-sub="settings:data">Данные</button></div>
+    <div data-cd-page="settings:look" class="cds-page">
+     <label class="cds-inline">Формат книги<select id="cds_layout" class="text_pole"></select></label>
+     <label class="cds-switch cds-row"><input id="cds_coverColors" type="checkbox"><span>Цвет обложки по сюжету</span></label>
+     <label class="cds-switch cds-row"><input id="cds_decor" type="checkbox"><span>Книжный декор</span></label>
+     <label class="cds-switch cds-row"><input id="cds_animation" type="checkbox"><span>Анимация перелистывания</span></label>
+    </div>
+    <div data-cd-page="settings:advanced" class="cds-page" hidden>
+     <div class="cds-grid cds-triple"><label>Выборка<input id="cd_samples" class="text_pole" type="number" min="2" max="40"></label><label>Симв./пост<input id="cd_chars" class="text_pole" type="number" min="50" max="2000"></label><label>Токены<input id="cd_tokens" class="text_pole" type="number" min="30" max="2000"></label></div>
+     <div class="cds-actions"><button type="button" id="cds_prompt">Промпт описаний</button><button type="button" id="cds_selectors">CSS-селекторы</button></div>
+     <small class="cds-hint">Выборка относится только к коротким описаниям.</small>
+    </div>
+    <div data-cd-page="settings:data" class="cds-page" hidden>
+     <small class="cds-hint">Резервная копия коротких описаний (JSON)</small>
+     <div class="cds-actions"><button type="button" id="cd_export">Экспорт</button><button type="button" id="cd_import">Импорт</button></div>
+     <div class="cds-actions"><button type="button" id="cd_reset" class="cds-danger">Сброс описаний</button><button type="button" id="cds_reset_books" class="cds-danger">Сброс книг</button></div>
+     <small class="cds-hint">Сбросы раздельные. Чаты не удаляются.</small>
+    </div>
+   </section>
+   <div class="cds-status" aria-label="Прогресс обработки"><div class="cds-status-top"><span id="cds_activity" role="status">Нет активных запросов</span><button type="button" id="cds_stop_book" hidden title="Остановить текущую книгу и сохранить готовые части"><i class="fa-solid fa-stop" aria-hidden="true"></i> Стоп</button></div><div id="cd_bar" class="cds-meter" role="progressbar" aria-label="Обработка" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="cd_bar_fill"></div></div><small id="cd_status"></small></div>
   </div>
+ </div>
 </div>`;
-        $('#extensions_settings2').append(html);
-        const bind = (id, key, num) => $(id).on('input change', function () {
-            const v = this.type === 'checkbox' ? this.checked : (num ? Number(this.value) : this.value);
-            s[key] = v; save(); if (['enabled', 'itemSel', 'staleMin', 'autoStale'].includes(key)) schedule();
-        });
-        bind('#cd_enabled', 'enabled'); bind('#cd_auto', 'auto'); bind('#cd_autostale', 'autoStale'); bind('#cd_profile', 'profileId');
-        bind('#cd_stale', 'staleMin', 1); bind('#cd_samples', 'samples', 1); bind('#cd_chars', 'charsPerMsg', 1); bind('#cd_tokens', 'maxTokens', 1);
-        bind('#cd_delay', 'delayMs', 1); bind('#cd_rpm','rpm',1); bind('#cd_retries','aiRetries',1); bind('#cd_timeout','aiTimeoutSec',1);
-        bind('#cd_book_context','bookContext',1); bind('#cd_book_steps','bookMaxSteps',1);
-        const bp=document.querySelector('#cd_book_profile');bp.add(new Option('Как у описаний',''));for(const p of profiles)bp.add(new Option(p.name,p.id));bp.value=s.bookProfileId||'';bind('#cd_book_profile','bookProfileId');
-        const bm=document.querySelector('#cd_book_mode');for(const [id,mode] of Object.entries(engine.modes))bm.add(new Option(mode.name,id));bm.value=engine.config(s).mode;bind('#cd_book_mode','bookMode');
-        bind('#cd_item', 'itemSel'); bind('#cd_name', 'nameSel');
-        bind('#cd_prev', 'previewSel'); bind('#cd_prompt', 'prompt');
-        $('#cd_list').on('click', openList);
-        $('#cd_export').on('click', exportJson);
-        $('#cd_import').on('click', importJson);
-        $('#cd_all').on('click', () => { warned = false; failed.clear(); failMsg.clear(); generateAll(); });
-        $('#cd_reset').on('click', () => {
-            if (!confirm('Удалить все сохранённые описания (включая правленые вручную)? Сначала можно сделать экспорт.')) return;
-            s.digests = {}; s.meta = {}; save(); failed.clear(); failMsg.clear(); renderList(); applyAll(); toastr.info('Кэш очищен');
-        });
+}
+    // CD_SETTINGS_MARKUP_END
+    function cdText(id,value){const e=document.getElementById(id);if(e&&e.textContent!==String(value))e.textContent=String(value);}
+    let cdLastStatus='',cdDigestPercent=0,cdSettingsRoot=null;
+    function cdRefreshSettings(){
+        if(!cdSettingsRoot?.isConnected)return;
+        const s=S(),b=sbState(),c=sbCurrent(),r=c&&b.records[c.key],draft=c&&b.progress[c.key]?.draft;
+        cdText('cds_digest_count',Object.keys(s.digests).length);cdText('cds_book_count',Object.keys(b.records).length);
+        cdText('cds_draft_count',Object.values(b.progress).filter(x=>x?.draft).length);
+        cdText('cds_current_title',r?.title||c?.name||'Открой личный чат');
+        cdText('cds_current_state',c?(draft?'Есть черновик · можно продолжить':r?(r.n+' сообщ.'+(r.pinned?' · закреплена':'')):'Книга ещё не создана'):'Нет активной истории');
+        const open=cdSettingsRoot.querySelector('#cds_open_book');open.disabled=!s.enabled||!b.enabled||!c;cdText('cds_open_book',draft?'Продолжить':r?'Открыть':'Создать');
+        const currentJob=c&&sbJobs.get(c.key),job=currentJob||sbJobs.values().next().value;
+        const stop=cdSettingsRoot.querySelector('#cds_stop_book');stop.hidden=!currentJob;stop.disabled=!!currentJob?.cancel;
+        const pct=job?Math.round(100*job.done/Math.max(1,job.total)):cdDigestPercent;
+        const label=job?('Книги · '+job.done+'/'+job.total+' · '+job.label+(sbJobs.size>1?' · активных '+sbJobs.size:'')):running?'Описания · '+(done+errs)+'/'+total:'Нет активных запросов';
+        cdText('cds_activity',label);
+        cdText('cd_status',running?cdLastStatus:cdLastStatus||'');
+        const meter=cdSettingsRoot.querySelector('#cd_bar'),fill=cdSettingsRoot.querySelector('#cd_bar_fill');
+        const width=Math.max(0,Math.min(100,pct))+'%';if(fill.style.width!==width)fill.style.width=width;
+        meter.setAttribute('aria-valuenow',String(Math.max(0,Math.min(100,pct))));
+        meter.hidden=!job&&!running&&!cdLastStatus;
+        cdText('cd_hdr',job?'Книга '+job.done+'/'+job.total:running?(done+errs)+'/'+total:'');
+        cdSettingsRoot.querySelector('#cd_all').disabled=!s.enabled||!curChar();
     }
-
+    function cdEditAdvanced(kind){
+        const s=S(),isPrompt=kind==='prompt',el=mk('dialog','cds-dialog');
+        el.setAttribute('aria-label',isPrompt?'Промпт описаний':'CSS-селекторы');
+        const h=mk('div','cds-modal-head'),title=mk('b','',isPrompt?'Промпт описаний':'CSS-селекторы'),close=mk('button','','×');
+        close.type='button';close.setAttribute('aria-label','Закрыть');h.append(title,close);el.append(h);
+        const fields=isPrompt?[['prompt','Инструкция для модели']]:[['itemSel','Элемент чата'],['nameSel','Имя файла (необязательно)'],['previewSel','Превью (необязательно)']];
+        const values=new Map();
+        for(const [key,label] of fields){const l=mk('label','',label),i=mk(isPrompt?'textarea':'input','text_pole');if(!isPrompt)i.type='text';i.value=s[key]??'';l.append(i);el.append(l);values.set(key,i);}
+        const row=mk('div','cds-modal-actions'),reset=mk('button','','По умолчанию'),ok=mk('button','','Сохранить');reset.type=ok.type='button';
+        row.append(reset,ok);el.append(row);
+        const dismiss=()=>{el.close();el.remove();};close.onclick=dismiss;el.addEventListener('cancel',e=>{e.preventDefault();dismiss();});
+        reset.onclick=()=>{for(const [k,i] of values)i.value=DEFAULTS[k];};
+        ok.onclick=()=>{if(!isPrompt){try{for(const [k,i] of values){if(k==='itemSel'&&!i.value.trim())throw Error('Нужен селектор элемента чата.');if(i.value.trim())document.querySelector(i.value);}}catch(e){toastr.warning('Проверь CSS-селекторы: '+String(e.message||e));return;}}else if(!values.get('prompt').value.trim()){toastr.warning('Промпт пуст.');return;}
+            for(const [k,i] of values)s[k]=i.value;save();schedule();dismiss();};
+        document.body.append(el);el.showModal();
+    }
+    function renderSettings() {
+        const s=S(),b=sbState();
+        $('#extensions_settings2').append(settingsMarkup());
+        const root=cdSettingsRoot=document.getElementById('chat_digest_settings');
+        const $id=id=>root.querySelector('#'+id);
+        function bind(id,obj,key,{num=false,after=null}={}){
+            const el=$id(id);if(!el)throw Error('Missing setting '+id);
+            if(el.type==='checkbox')el.checked=!!obj[key];else el.value=String(obj[key]??'');
+            el.addEventListener('change',()=>{
+                let value=el.type==='checkbox'?el.checked:el.value;
+                if(num){if(value.trim()===''||!Number.isFinite(Number(value))){el.value=String(obj[key]);return;}value=Math.floor(Number(value));if(el.min!=='')value=Math.max(Number(el.min),value);if(el.max!=='')value=Math.min(Number(el.max),value);el.value=String(value);}
+                obj[key]=value;save();after?.();cdRefreshSettings();
+            });
+        }
+        function options(id,items,selected){
+            const e=$id(id);e.replaceChildren();for(const [value,name] of items)e.add(new Option(name,value));
+            if(!items.some(([v])=>String(v)===String(selected))&&selected!==''&&selected!=null)e.add(new Option('Недоступно · '+String(selected),String(selected)));
+            e.value=String(selected??'');
+        }
+        function profiles(){
+            const list=(ctx().extensionSettings?.connectionManager?.profiles||[]).map(p=>[p.id,p.name]);
+            options('cd_profile',[['','— Не выбран —'],...list],s.profileId);
+            options('cd_book_profile',[['','Как у описаний'],...list],s.bookProfileId);
+        }
+        profiles();options('cd_book_mode',Object.entries(engine.modes).map(([k,v])=>[k,v.name]),s.bookMode);
+        options('cds_away',[[4,'4 ч'],[12,'12 ч'],[24,'1 день'],[72,'3 дня'],[168,'7 дней'],[720,'30 дней']],b.away);
+        options('cds_retention',[[24,'1 день'],[48,'2 дня'],[0,'Бессрочно']],b.retentionHours);
+        options('cds_layout',[['book','Книга'],['classic','Компактный']],b.layout);
+        const settingsAfter=()=>{schedule();sbRender();};
+        bind('cd_enabled',s,'enabled',{after:()=>{if(!s.enabled){sbClose();sbDismissNotice();}schedule();}});
+        bind('cd_auto',s,'auto',{after:schedule});bind('cd_autostale',s,'autoStale',{after:schedule});
+        for(const [id,key] of [['cd_stale','staleMin'],['cd_samples','samples'],['cd_chars','charsPerMsg'],['cd_tokens','maxTokens'],['cd_rpm','rpm'],['cd_delay','delayMs'],['cd_retries','aiRetries'],['cd_timeout','aiTimeoutSec'],['cd_book_context','bookContext'],['cd_book_steps','bookMaxSteps']])bind(id,s,key,{num:true,after:settingsAfter});
+        bind('cd_profile',s,'profileId',{after:()=>{warned=false;schedule();}});bind('cd_book_profile',s,'bookProfileId');bind('cd_book_mode',s,'bookMode',{after:settingsAfter});
+        for(const [id,key] of [['cds_book_enabled','enabled'],['cds_book_auto','auto'],['cds_coverColors','coverColors'],['cds_decor','decor'],['cds_animation','animation']])bind(id,b,key,{after:()=>{if(!b.enabled)sbClose();if(!b.enabled||!b.auto)sbDismissNotice();sbRender();}});
+        for(const [id,key] of [['cds_away','away'],['cds_retention','retentionHours']]){
+            $id(id).addEventListener('change',()=>{b[key]=Number($id(id).value);save();if(key==='retentionHours')sbPrune();sbRender();cdRefreshSettings();});
+        }
+        bind('cds_layout',b,'layout',{after:sbRender});
+        const click=(id,fn)=>$id(id).addEventListener('click',fn);
+        click('cd_list',openList);click('cd_all',()=>{warned=false;failed.clear();failMsg.clear();generateAll().catch(e=>toastr.error(String(e.message||e)));});
+        click('cd_export',exportJson);click('cd_import',importJson);
+        click('cd_reset',()=>{if(running)return toastr.warning('Сначала завершите очередь описаний.');if(!confirm('Удалить все короткие описания, включая правленые вручную?'))return;s.digests={};s.meta={};failed.clear();failMsg.clear();save();renderList();applyAll();cdRefreshSettings();toastr.info('Описания удалены');});
+        click('cds_reset_books',()=>{if(sbJobs.size)return toastr.warning('Сначала остановите генерацию книг.');if(!confirm('Удалить все книги, черновики и закреплённые пересказы? Короткие описания останутся.'))return;b.records={};b.progress={};save();sbRender();cdRefreshSettings();});
+        click('cds_prompt',()=>cdEditAdvanced('prompt'));click('cds_selectors',()=>cdEditAdvanced('selectors'));click('cds_open_book',sbOpen);
+        click('cds_stop_book',()=>{const c=sbCurrent(),job=c&&sbJobs.get(c.key);if(!job)return;job.cancel=true;job.controller.abort();job.label='Остановка · готовые части сохраняются…';sbRender();cdRefreshSettings();});
+        const tabs=[...root.querySelectorAll('[data-cd-tab]')],panels=[...root.querySelectorAll('[data-cd-panel]')],subtabs=[...root.querySelectorAll('[data-cd-sub]')],pages=[...root.querySelectorAll('[data-cd-page]')];
+        function sub(id){const group=id.split(':')[0];for(const e of subtabs)if(e.dataset.cdSub.startsWith(group+':'))e.setAttribute('aria-pressed',String(e.dataset.cdSub===id));for(const e of pages)if(e.dataset.cdPage.startsWith(group+':'))e.hidden=e.dataset.cdPage!==id;}
+        function tab(id,focus=false){if(!tabs.some(e=>e.dataset.cdTab===id))id='digest';for(const e of tabs){const on=e.dataset.cdTab===id;e.setAttribute('aria-selected',String(on));e.tabIndex=on?0:-1;if(on&&focus)e.focus();}for(const e of panels)e.hidden=e.dataset.cdPanel!==id;if(id==='ai')profiles();cdRefreshSettings();}
+        tabs.forEach((e,i)=>{e.addEventListener('click',()=>tab(e.dataset.cdTab));e.addEventListener('keydown',ev=>{let n=i;if(ev.key==='ArrowRight')n=(i+1)%tabs.length;else if(ev.key==='ArrowLeft')n=(i+tabs.length-1)%tabs.length;else if(ev.key==='Home')n=0;else if(ev.key==='End')n=tabs.length-1;else return;ev.preventDefault();tab(tabs[n].dataset.cdTab,true);});});
+        subtabs.forEach(e=>e.addEventListener('click',()=>sub(e.dataset.cdSub)));
+        sub('ai:models');sub('settings:look');tab('digest');
+    }
 
     // ---------- Storybook (separate cache, never injected into the RP) ----------
     const SB_PALETTES = {
@@ -1098,7 +1184,7 @@
             if(sbView?.key===key||sbJobs.has(key))continue;
             if(bookProgress.prune(state,now)||(!state?.draft&&!b.records[key])){delete b.progress[key];removed++;}
         }
-        if(removed)save();
+        if(removed){save();cdRefreshSettings();}
         return removed;
     }
     function sbDismissNotice() {
@@ -1178,7 +1264,7 @@
         sbText(el,'div','sb-page-number','— '+String(page).padStart(2,'0')+' —');
     }
     function sbRender() {
-        const v=sbView;if(!v)return;
+        cdRefreshSettings();const v=sbView;if(!v)return;
         const b=sbState(),r=b.records[v.key],job=sbJobs.get(v.key),draft=b.progress[v.key]?.draft;
         const toc=v.el.querySelector('.sb-header button');if(toc)toc.disabled=!r||b.layout==='classic';
         const msgs=v.messages, n=msgs?.length;
@@ -1253,7 +1339,7 @@
         if(!profile){v.error='Выберите профиль подключения для книг в Chat Digest.';sbRender();return;}
         const old=b.records[v.key],job={done:0,total:1,label:'Чтение полного файла чата…',cancel:false,controller:new AbortController()};
         v.error='';sbJobs.set(v.key,job);sbRender();
-        const repaint=()=>{if(sbView?.key===v.key)sbRender();};
+        const repaint=()=>{if(sbView?.key===v.key)sbRender();else cdRefreshSettings();};
         try {
             const msgs=await sbReadFull(current);if(!msgs.length)throw new Error('В чате нет сообщений для пересказа.');
             if(job.cancel)throw Error('Пересказ остановлен.');
@@ -1324,7 +1410,7 @@
         const c=sbCurrent(),b=sbState(),key=c?.key||null;
         if(key===sbActive)return;
         if(sbActive){b.visits[sbActive]=Date.now();save();}
-        sbActive=key;sbClose();sbDismissNotice();sbPrune();
+        sbActive=key;sbClose();sbDismissNotice();sbPrune();cdRefreshSettings();
         if(!key||!S().enabled||!b.enabled)return;
         const msgs=sbMessages(), last=b.visits[key]||Date.parse(msgs[msgs.length-1]?.date||'');
         b.visits[key]=Date.now();save();
@@ -1345,21 +1431,8 @@
             '.sb-notice{position:fixed;z-index:29000;top:max(56px,calc(env(safe-area-inset-top,0px) + 52px));right:max(12px,env(safe-area-inset-right,0px));width:min(360px,calc(100vw - 24px));display:flex;align-items:flex-start;gap:12px;padding:14px 12px;border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:14px;color:var(--SmartThemeBodyColor,#ececec);background:var(--SmartThemeBlurTintColor,#24262b);background:color-mix(in srgb,var(--SmartThemeBlurTintColor,#24262b) 96%,var(--SmartThemeBodyColor,#eee) 4%);box-shadow:0 6px 24px #0005;font:inherit;box-sizing:border-box;animation:sb-notice-in .25s ease-out}',
             '.sb-notice *{box-sizing:border-box}.sb-notice-book{width:53px;height:68px;flex:0 0 53px;border:1px solid currentColor;border-left:4px double currentColor;border-radius:4px 8px 8px 4px;display:grid;place-items:center;position:relative;background:color-mix(in srgb,var(--SmartThemeQuoteColor,currentColor) 12%,transparent)}.sb-notice-book:after{content:"";position:absolute;inset:5px;border:1px solid currentColor;opacity:.5;border-radius:2px;pointer-events:none}.sb-notice-book svg{width:25px;height:25px}.sb-notice-content{flex:1;min-width:0;display:grid;gap:5px;overflow-wrap:anywhere}.sb-notice-eyebrow{font-size:.65em;letter-spacing:.07em;opacity:.75}.sb-notice-title{font-family:Georgia,"Times New Roman",serif;font-size:1.04em;font-style:italic;font-weight:normal;line-height:1.2}.sb-notice-text{font-size:.8em;line-height:1.4;margin:0;opacity:.85}.sb-notice-action,.sb-notice-close{font:inherit;color:inherit;cursor:pointer;background:transparent;border:0;padding:0}.sb-notice-action{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.8em;min-height:32px;text-align:left;border-top:1px solid var(--SmartThemeBorderColor,currentColor);margin-top:3px;padding-top:5px}.sb-notice-action svg{width:17px;height:17px}.sb-notice-close{flex:none;font-size:1.3em;width:30px;height:30px;line-height:1}.sb-notice-action:focus-visible,.sb-notice-close:focus-visible{outline:2px solid currentColor;outline-offset:2px}@keyframes sb-notice-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}@media(prefers-reduced-motion:reduce){.sb-notice{animation:none}}'
         ].join('\n'));style.id='cd_storybook_css';document.head.append(style);
-        const b=sbState(), settings=document.querySelector('#chat_digest_settings .inline-drawer-content');
+        const b=sbState();
         sbPrune();setInterval(()=>{if(!document.hidden)sbPrune();},60000);
-        if(settings) {
-            const panel=mk('div','');panel.style.cssText='border-top:1px solid var(--SmartThemeBorderColor,currentColor);margin-top:14px;padding-top:10px;display:grid;gap:6px';
-            sbText(panel,'b','','Storybook · Ранее в этой истории');
-            const check=(key,label)=>{const l=mk('label','checkbox_label'),i=mk('input','');i.type='checkbox';i.checked=!!b[key];i.onchange=()=>{b[key]=i.checked;save();if(!b.enabled)sbClose();if(!b.enabled||!b.auto)sbDismissNotice();sbRender();};l.append(i,document.createTextNode(label));panel.append(l);};
-            check('enabled','Включить Storybook');check('auto','Напоминать при возвращении');
-            const away=mk('select','text_pole');for(const h of [4,12,24,72,168,720]){const o=mk('option','',h<24?h+' ч':h/24+' дн.');o.value=h;away.append(o);}away.value=String(b.away);away.onchange=()=>{b.away=Number(away.value);save();};sbText(panel,'label','','После отсутствия');panel.append(away);
-            const retention=mk('select','text_pole');for(const [h,label] of [[24,'1 день'],[48,'2 дня (по умолчанию)'],[0,'Не удалять автоматически']]){const o=mk('option','',label);o.value=h;retention.append(o);}retention.value=String(b.retentionHours);retention.onchange=()=>{b.retentionHours=Number(retention.value);save();sbPrune();sbRender();};sbText(panel,'label','','Хранить готовую книгу после создания');panel.append(retention);sbText(panel,'small','sb-muted','Удаляются только незакреплённые книги. Открытая книга и черновик обновления защищены. Незавершённый прогресс хранится 7 дней без активности; чаты и короткие описания не меняются.');
-            const layout=mk('select','text_pole');for(const [id,title] of [['book','Storybook — книга'],['classic','Classic — компактный пересказ']]){const o=mk('option','',title);o.value=id;layout.append(o);}layout.value=b.layout;layout.onchange=()=>{b.layout=layout.value;save();sbRender();};panel.append(layout);
-            check('coverColors','Цвет обложки по сюжету');check('decor','Книжный декор');check('animation','Анимация перелистывания');
-            panel.append(sbButton('Открыть пересказ текущего чата',sbOpen));
-            panel.append(sbButton('Сбросить пересказы Storybook',()=>{if(sbJobs.size){toastr.warning('Сначала дождитесь завершения запросов.');return;}if(confirm('Удалить все пересказы Storybook и промежуточный прогресс, включая закреплённые книги? Короткие описания останутся.')){b.records={};b.progress={};save();sbRender();}}));
-            settings.append(panel);
-        }
         const addMenu=()=>{const menu=document.querySelector('#extensionsMenu');if(!menu||menu.querySelector('#cd_storybook_menu'))return;const item=mk('div','list-group-item flex-container flexGap5 interactable');item.id='cd_storybook_menu';item.tabIndex=0;item.setAttribute('role','button');item.append(sbIcon('book'),mk('span','','Ранее в этой истории…'));item.querySelector('svg').style.cssText='width:18px;height:18px';item.onclick=()=>sbOpen();item.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();sbOpen();}};menu.append(item);};
         addMenu();new MutationObserver(addMenu).observe(document.body,{childList:true,subtree:true});
         const c=ctx();c.eventSource?.on(c.event_types?.CHAT_CHANGED||'chat_changed',sbVisit);
@@ -1378,7 +1451,7 @@
         $('head').append(`<style id="cd_css">${CSS}</style>`);
         renderSettings();
         try { sbInit(); } catch(e) { console.error('[Chat Digest Storybook] init',e); }
-        const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov,.sb-dialog,.sb-notice,#cd_storybook_menu');
+        const ours = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#chat_digest_settings,.cd-ov,.sb-dialog,.sb-notice,.cds-dialog,#cd_storybook_menu');
         new MutationObserver((muts) => { if (!muts.every(m => ours(m.target))) schedule(); }).observe(document.body, { childList: true, subtree: true });
         schedule();
     });

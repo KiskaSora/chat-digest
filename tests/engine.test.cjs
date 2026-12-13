@@ -85,3 +85,17 @@ test('checkpoint storage bounded, expiry only applies to drafts',()=>{
  assert.equal(s.points.length,12);assert.equal(s.points[0].offset,10);assert.equal(s.points.at(-1).offset,300);
  assert.ok(P.prune({...s,at:0},7*86400000));assert.ok(!P.prune({...s,draft:false,at:0},8*86400000));
 });
+
+
+test('compact settings markup has unique IDs and complete tab/setting targets',()=>{
+ const body=source.split('// CD_SETTINGS_MARKUP_START')[1].split('// CD_SETTINGS_MARKUP_END')[0];
+ const html=vm.runInNewContext(body+'\nsettingsMarkup();');
+ const ids=Array.from(html.matchAll(/\bid="([^"]+)"/g),x=>x[1]);
+ assert.equal(new Set(ids).size,ids.length);
+ assert.equal(Array.from(html.matchAll(/data-cd-tab="/g)).length,4);
+ assert.equal(Array.from(html.matchAll(/data-cd-panel="/g)).length,4);
+ assert.equal(Array.from(html.matchAll(/data-cd-page="/g)).length,5);
+ for(const x of html.matchAll(/aria-controls="([^"]+)"/g))assert.ok(ids.includes(x[1]));
+ for(const id of ['cd_enabled','cd_auto','cd_autostale','cd_stale','cd_profile','cd_book_profile','cd_book_mode','cd_book_context','cd_rpm','cd_delay','cd_retries','cd_timeout','cd_book_steps','cd_samples','cd_chars','cd_tokens','cd_list','cd_all','cd_export','cd_import','cd_reset','cds_prompt','cds_selectors','cds_book_enabled','cds_book_auto','cds_away','cds_retention','cds_layout','cds_decor','cds_coverColors','cds_animation','cds_open_book','cds_reset_books','cds_stop_book'])assert.ok(ids.includes(id),id);
+ assert.equal((source.match(/settings\.append\(panel\)/g)||[]).length,0);
+});
